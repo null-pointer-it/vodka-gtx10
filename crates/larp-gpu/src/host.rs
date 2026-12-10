@@ -1693,7 +1693,24 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        // GTX10 pack: the card `LARP_ADAPTER` names, else the hardware card
+        // with the most memory of its own (on a PC with two cards Windows'
+        // default can be the small one driving the monitor; ported from
+        // AMRIATO). The shader checks take the same card
+        // (`larp_shader::emit::host::hardware_adapter`). The default device
+        // if that card makes none.
+        if let Some((adapter, name, own)) = larp_shader::emit::host::hardware_adapter() {
+            match D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device) {
+                Ok(()) => tracing::info!(adapter = %name, own_memory_mb = own >> 20, "host device: on this card (LARP_ADAPTER names another)"),
+                Err(e) => {
+                    tracing::info!(adapter = %name, error = %e, "host device: this card refused, the default device instead");
+                    device = None;
+                }
+            }
+        }
+        if device.is_none() {
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        }
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
         if !crate::xefg::on() {
@@ -1702,6 +1719,29 @@ fn create() -> windows::core::Result<Host> {
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
         enhanced_barriers(&device)?;
+        // GTX10 pack: a card without native 16-bit shader math (GTX 10 /
+        // Pascal) refuses the programs VODKA's f16 translations make (on by
+        // default); said once, with the switches that turn them off.
+        {
+            let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+            // SAFETY: writes `o4` of the given size.
+            let asked = device
+                .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
+                .is_ok();
+            if asked && !o4.Native16BitShaderOpsSupported.as_bool() {
+                let f16 = larp_shader::emit::f16_native() != larp_shader::emit::F16Native::Off;
+                let interp = larp_shader::emit::interp_high_half() != larp_shader::emit::InterpHigh::Off;
+                if f16 || interp {
+                    tracing::warn!(
+                        "host device: no native 16-bit shader math on this card (GTX 10 / Pascal), but the f16 \
+                         translations are on: set LARP_F16_NATIVE=0 and LARP_INTERP_HIGH_HALF=0 (Play-GTX10.cmd \
+                         does), else the programs that use them are refused"
+                    );
+                } else {
+                    tracing::info!("host device: no native 16-bit shader math; the f16 translations are off");
+                }
+            }
+        }
         // The runtime's background work (the driver compiling shaders again
         // on the "D3D Background Thread"s, for minutes after pipelines were
         // made or loaded) is left as it is: while those threads ran, the
@@ -6619,7 +6659,7 @@ impl Host {
             let mesh = ok
                 && options.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
                 && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0;
-            tracing::info!(supported = mesh, "host device: mesh shaders");
+            tracing::info!(supported = mesh, emulated = crate::meshemu::patch(), "host device: mesh shaders");
             mesh
         })
     }
@@ -14219,6 +14259,7 @@ impl Meter {
                 making = crate::pipeline::making(),
             );
             crate::cardzones::report();
+            crate::draw::shadow_line(frames);
             if let Some(report) = ON_EVERY_REPORT.get() {
                 report();
             }
