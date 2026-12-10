@@ -5270,7 +5270,7 @@ impl State {
             crate::ambient::note_miss(if bound { MissNote::Bound } else { MissNote::NotReady });
             if !bound {
                 // Once per program (16 at most): what its tables hold.
-                static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+                static SEEN: std::sync::Mutex<Vec<std::sync::Arc<str>>> = std::sync::Mutex::new(Vec::new());
                 let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
                 if seen.len() < 16 && !seen.contains(&p.name) {
                     seen.push(p.name.clone());
@@ -8263,7 +8263,7 @@ impl State {
                     // buffer is the list's, the signature cached.
                     unsafe { list.list.ExecuteIndirect(&draw, 1, &scratch, at, None, 0) };
                     crate::meshemu::DRAWN.fetch_add(1, Ordering::Relaxed);
-                    DRAWN.fetch_add(1, Ordering::Relaxed);
+                    inc_drawn();
                     return true;
                 }
             }
