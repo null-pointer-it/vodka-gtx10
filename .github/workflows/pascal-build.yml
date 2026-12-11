@@ -20,7 +20,7 @@ permissions:
 env:
   # The VODKA release this branch is built on (commit 9ce1d88); its zip carries the rest of the package.
   UPSTREAM_REPO: skuza-oss/vodka
-  UPSTREAM_TAG: v0.5.2
+  UPSTREAM_TAG: v0.5.5
 
 jobs:
   vodka:
