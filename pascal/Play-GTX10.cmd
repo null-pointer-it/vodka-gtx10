@@ -16,6 +16,7 @@ if not exist "%LARP_GAME_EXE%" ( echo Game not found: "%LARP_GAME_EXE%". Delete 
 if not exist "%VODKA_ROOT%\vodka.exe" ( echo vodka.exe not found: put this file beside it. & pause & exit /b 1 )
 if not exist "%VODKA_ROOT%\d3d12.dll" ( echo d3d12.dll ^(the mesh shader patch^) not found beside vodka.exe: without it a GTX 10 draws no world. & pause & exit /b 1 )
 if not exist "%VODKA_ROOT%\meshemu\tools\meshemu-conv.exe" ( echo meshemu\tools\meshemu-conv.exe not found: the mesh shader patch cannot convert shaders. & pause & exit /b 1 )
+if not exist "%VODKA_ROOT%\D3D12\D3D12Core.dll" ( echo The DirectX 12 runtime is missing: run this once in this folder, then start again: & echo   powershell -ExecutionPolicy Bypass -Command "& .\scripts\get-runtimes.ps1 -Components D3D12,FSR" & pause & exit /b 1 )
 
 rem The card: part of its name ("1080 Ti" if the PC has two GTX 10 cards). Unset: the card with the most VRAM.
 set "LARP_ADAPTER=%GTX10_CARD%"
@@ -40,6 +41,9 @@ set "LARP_F16_NATIVE=0"
 set "LARP_INTERP_HIGH_HALF=0"
 rem 6 compile threads for the first compilation; in the world VODKA caps them at 2 (more crashed the GTX 10 driver).
 set "LARP_PIPELINE_WORKERS=6"
+rem VODKA 0.5.5's warm manifest (faster start) leaves mesh pipelines empty through the mesh shader patch:
+rem black and missing models. Off: the start takes about 10 s more. LARP_WARM_MANIFEST=1 in config-gtx10.cmd tries it.
+if not defined LARP_WARM_MANIFEST set "LARP_WARM_MANIFEST=0"
 
 rem Programs left out. 3 indirect-light programs that walk RT structures nothing builds (white grain indoors);
 rem then the 34 heaviest mesh programs (tree and palm leaves, trails, heat haze: ~20 ms a frame on a GTX 1080),

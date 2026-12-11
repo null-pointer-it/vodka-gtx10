@@ -21,6 +21,8 @@ Measured from the logs, in the world, frame generation off unless noted:
 | 1280x720 (quality) | ~22 fps | - |
 | 1472x832 (ultra quality) | ~20 fps | - |
 
+VODKA 0.5.5 GTX 10 build, quality (1280x720): ~22 fps, ~20 in the busiest parts of the city.
+
 With FSR frame generation 2x the screen shows about twice those numbers (input still follows the real frame rate).
 Not the exact same spots in both, but consistent across runs: roughly 30-70 % more fps than LarpCity + the pack at the
 same resolution, and much steadier frame times.
@@ -65,6 +67,12 @@ Details of the port: what came from the pack and what was adapted to VODKA's cod
 
 ## Known issues
 
+- **Every VODKA update recompiles most shaders** on GTX 10 cards (the translator changes, and NVIDIA's compiler for
+  Pascal is slow): expect from tens of minutes to a few hours at the first start of a new release. More threads
+  help at that menu: `set "LARP_PIPELINE_WORKERS=8"` in `config-gtx10.cmd` with 32 GB of RAM and 12+ threads.
+- **VODKA's warm manifest is off** (`LARP_WARM_MANIFEST=0` in `Play-GTX10.cmd`): with it, the mesh shader patch gets
+  empty mesh pipelines and models are black or missing. It only shortens the start (by about 10 s here).
+- If textures look missing right after loading a save, give them a few seconds to stream in.
 - Tree and palm leaves are off by default (see above).
 - Glossy floors by day and wrong indoor daylight: reflections without ray tracing.
 - Water shows blocks now and then.
