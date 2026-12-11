@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+exclude = ["third-party/meshemu/conv"]
 # The mesh shader patch's converter (meshemu-conv) is its own package, built by third-party/meshemu/build.ps1.
 exclude = ["third-party/meshemu/conv"]
 

@@ -1,5 +1,7 @@
 # Builds VODKA and the mesh shader patch on Windows for the GTX 10 (Pascal) branch, so every push is
 # compiled on Windows (the port can only be checked there) and the binaries can be downloaded from the run.
+# vodka.exe and the patch build in parallel jobs, each with its Rust build cached between runs (also after a
+# failed run), so a push recompiles only what changed; a third job puts the GTX 10 folder together.
 name: pascal-build
 
 on:
@@ -13,17 +15,22 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  vodka:
     runs-on: windows-2022
     timeout-minutes: 120
+    env:
+      RUSTFLAGS: -C target-cpu=x86-64-v3
     steps:
       - uses: actions/checkout@v4
 
       - name: Rust toolchain (rust-toolchain.toml)
         shell: pwsh
-        run: |
-          rustup show active-toolchain
-          rustc --version
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: vodka
+          cache-on-failure: true
 
       - name: Tests (larp-shader, incl. the adapter pick)
         shell: pwsh
@@ -31,22 +38,74 @@ jobs:
 
       - name: Build vodka.exe
         shell: pwsh
-        env:
-          RUSTFLAGS: -C target-cpu=x86-64-v3
         run: cargo build --release -p larp --bin vodka
+
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target\release\vodka.exe out
+          if (Test-Path target\shader-replace) { Copy-Item target\shader-replace out -Recurse }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-exe
+          path: out
+          retention-days: 3
+
+  meshemu:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: pwsh
+        run: rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: meshemu
+          workspaces: third-party/meshemu/conv -> target
+          cache-on-failure: true
+
+      - name: Cache the DirectX Shader Compiler download
+        uses: actions/cache@v4
+        with:
+          path: |
+            third-party/meshemu/third_party/dxc
+            third-party/meshemu/third_party/dxc-release
+          key: dxc-${{ hashFiles('third-party/meshemu/get-dxc.ps1') }}
 
       - name: Build the mesh shader patch (d3d12.dll, meshemu-conv.exe)
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File third-party\meshemu\build.ps1
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshemu-build
+          path: third-party/meshemu/dist
+          retention-days: 3
+
+  package:
+    runs-on: windows-2022
+    needs: [vodka, meshemu]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vodka-exe
+          path: dist/vodka-gtx10
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: meshemu-build
+          path: third-party/meshemu/dist
+
       - name: Assemble the GTX 10 files
         shell: pwsh
-        run: |
-          $out = 'dist\vodka-gtx10'
-          New-Item -ItemType Directory -Force $out | Out-Null
-          Copy-Item target\release\vodka.exe $out
-          if (Test-Path target\shader-replace) { Copy-Item target\shader-replace $out -Recurse }
-          powershell -ExecutionPolicy Bypass -File scripts\build-meshemu.ps1 -Release $out -SkipBuild
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-meshemu.ps1 -Release dist\vodka-gtx10 -SkipBuild
 
       - uses: actions/upload-artifact@v4
         with:
