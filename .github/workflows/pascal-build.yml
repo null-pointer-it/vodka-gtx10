@@ -2,17 +2,25 @@
 # compiled on Windows (the port can only be checked there) and the binaries can be downloaded from the run.
 # vodka.exe and the patch build in parallel jobs, each with its Rust build cached between runs (also after a
 # failed run), so a push recompiles only what changed; a third job puts the GTX 10 folder together.
+# A pushed tag v*-gtx10* also makes a GitHub pre-release: skuza's VODKA release zip (UPSTREAM_TAG) with this
+# build's vodka.exe, the patch and the GTX 10 launcher put in, plus SHA256SUMS.txt.
 name: pascal-build
 
 on:
   push:
     branches: [pascal-gtx10]
+    tags: ['v*-gtx10*']
   pull_request:
     branches: [pascal-gtx10]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  # The VODKA release this branch is built on (commit 9ce1d88); its zip carries the rest of the package.
+  UPSTREAM_REPO: skuza-oss/vodka
+  UPSTREAM_TAG: v0.5.2
 
 jobs:
   vodka:
@@ -112,3 +120,64 @@ jobs:
           name: vodka-gtx10-${{ github.sha }}
           path: dist/vodka-gtx10
           retention-days: 14
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-2022
+    needs: [package]
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vodka-gtx10-${{ github.sha }}
+          path: gtx10
+
+      - name: skuza's VODKA release zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force upstream | Out-Null
+          gh release download $env:UPSTREAM_TAG -R $env:UPSTREAM_REPO -p '*.zip' -D upstream
+          $zip = Get-ChildItem upstream -Filter *.zip | Where-Object Name -like 'vodka*win64*' | Select-Object -First 1
+          if (-not $zip) { $zip = Get-ChildItem upstream -Filter *.zip | Select-Object -First 1 }
+          if (-not $zip) { throw "no zip in $env:UPSTREAM_REPO $env:UPSTREAM_TAG" }
+          Write-Host "upstream: $($zip.Name)"
+          Expand-Archive $zip.FullName -DestinationPath upstream\x
+
+      - name: Put the GTX 10 build into it
+        shell: pwsh
+        run: |
+          # The folder of skuza's zip that holds vodka.exe (the zip's top, or one folder in).
+          $root = (Get-ChildItem upstream\x -Recurse -Filter vodka.exe | Select-Object -First 1).Directory.FullName
+          if (-not $root) { throw 'no vodka.exe in the upstream zip' }
+          $name = "vodka-gtx10-$env:TAG"
+          $out = Join-Path $PWD "release\$name"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item (Join-Path $root '*') $out -Recurse -Force
+          Copy-Item gtx10\* $out -Recurse -Force
+          Copy-Item pascal\README.md (Join-Path $out 'README-GTX10.md') -Force
+          Copy-Item LICENSE (Join-Path $out 'LICENSE') -Force
+          Compress-Archive -Path (Join-Path $out '*') -DestinationPath "release\$name.zip"
+          $h = (Get-FileHash "release\$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$h  $name.zip" | Set-Content release\SHA256SUMS.txt -Encoding ascii
+          Get-Content release\SHA256SUMS.txt
+
+      - name: Publish the pre-release
+        shell: pwsh
+        run: |
+          $notes = @"
+          Unofficial VODKA build for GTX 10 (Pascal) cards: skuza's VODKA $env:UPSTREAM_TAG with the GTX10 pack (mesh shader emulation, no hardware ray tracing needed). Tested on one GTX 1080 Ti.
+
+          **Setup:** extract, run ``powershell -ExecutionPolicy Bypass -Command "& .\scripts\get-runtimes.ps1 -Components D3D12,FSR"`` in the folder, then double-click ``Play-GTX10.cmd``. Full steps, credits and known issues: README-GTX10.md in the zip.
+
+          You need your own copy of the game; this release contains no game files.
+
+          SHA-256 of the zip is in SHA256SUMS.txt. Built from $env:GITHUB_SHA by this repository's pascal-build workflow.
+          "@
+          $notes | Set-Content notes.md -Encoding utf8
+          gh release create $env:TAG (Get-ChildItem release\*.zip).FullName release\SHA256SUMS.txt --prerelease --title "VODKA for GTX 10 - $env:TAG" --notes-file notes.md

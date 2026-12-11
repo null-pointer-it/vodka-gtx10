@@ -1,54 +1,85 @@
-# VODKA on GTX 10 (Pascal) cards
+# VODKA for GTX 10 (Pascal) cards
 
-Branch `pascal-gtx10`: VODKA with the [GTX10 pack](https://github.com/cicicitroen/pascal-gtx10) (by cicicitroen,
-GPL-3.0) ported onto it, for cards with neither mesh shaders nor hardware ray tracing (GTX 1080 Ti, 1080, 1070 Ti...).
+**Unofficial fork.** [VODKA](https://github.com/skuza-oss/vodka) by **skuza**, with the
+[GTX10 pack](https://github.com/cicicitroen/pascal-gtx10) by **cicicitroen** ported onto it, so it runs on cards
+that have neither mesh shaders nor hardware ray tracing: GTX 1080 Ti, 1080, 1070 Ti, 1070, 1060...
 
-**Status: ported, not yet compiled or played.** The port was done on Linux, where the `windows` crates do not build:
-`larp-shader` passes `cargo check`, every changed file parses, and the rest needs a Windows build
-(`.github/workflows/pascal-build.yml` does one on each push) and a run on a GTX 10 card.
+Not supported by skuza or by the GTX10 pack's author: report problems in this repository's Issues, not in their
+communities.
 
-## What it adds
+**You need your own copy of the game.** This repository and its releases contain no game files, game code, game
+assets or saves.
 
-| Piece | From the pack | Where |
+## How it runs (GTX 1080 Ti, Ryzen with 12 threads, 1080p output)
+
+Measured from the logs, in the world, frame generation off unless noted:
+
+| Render size (F10 > Picture > Upscaler mode) | VODKA GTX 10 | LarpCity + GTX10 pack |
 |---|---|---|
-| Mesh shader emulation: `d3d12.dll` in front of Windows' own, mesh draws run as compute + draw or one "corner" draw | meshemu (JamieTheAnything, GPL-3.0) | `third-party/meshemu`, `crates/larp-gpu/src/meshemu.rs`, hooks in `draw.rs` / `list.rs` |
-| Rays that all miss (`LARP_RT_MISS=1`), replacement shaders that trace passed over | larp patch | `larp-shader` `emit/rayquery.rs`, `emit/sites.rs`; `shader_replace.rs` |
-| Stand-in for the indirect light (interiors are black without RT), tuned live in `ambient-live.txt` | VIctory-Hydra via the pack | `crates/larp-gpu/src/ambient.rs`, `draw.rs` |
-| NaN scrub (`LARP_NAN_SCRUB=1`) | AMRIATO via the pack | `emit/lower.rs` |
-| Card choice (`LARP_ADAPTER`, else the card with the most VRAM) | AMRIATO via the pack | `emit/host.rs`, `host.rs` |
-| Far shadow cascades without mesh objects (`LARP_SKIP_SHADOW_MESH=far`) | darner-nomesh-patch via the pack | `draw.rs` |
-| Live skips (`skip=` in the live file), compact perf panel, render scales 0.45 / 0.4 | larp patch | `pipeline.rs`, `overlay/perf.rs`, `larp-game` settings |
-| Phone screen readable by day | larp patch | `emit/by_hash/code.rs` |
+| 768x432 (0.4) | ~28 fps (the title's 30 fps cap) | - |
+| 1120x624 (balanced) | **~23.5 fps**, slowest 5 % of frames 64-66 ms | 13.6-17.8 fps, 91-130 ms |
+| 1280x720 (quality) | ~22 fps | - |
+| 1472x832 (ultra quality) | ~20 fps | - |
 
-## What differs from the pack (VODKA's code is not LarpCity's)
+With FSR frame generation 2x the screen shows about twice those numbers (input still follows the real frame rate).
+Not the exact same spots in both, but consistent across runs: roughly 30-70 % more fps than LarpCity + the pack at the
+same resolution, and much steadier frame times.
 
-- **Pipeline workers**: VODKA has one pool (no menu pool), so `LARP_PRELOAD_THREADS(_MENU)` are not ported; with the patch
-  loaded the pool defaults to 2 threads (`LARP_PIPELINE_WORKERS` overrides).
-- **Exposure shoulder** (`planes.rs`, `evsoft=`): not ported; VODKA has no present-time exposure gain to shape.
-- **The corner batch's wait** uses VODKA's buffer-scoped `barriers::clamp_after` (VODKA removed `Wait::ClampAfter`).
-- **Deferred lists**: the hook that ends a corner batch goes through `with_state`, so a title list written down
-  (`thin`) is resolved to VODKA's own list.
-- **f16**: VODKA's native 16-bit translations are on by default; Pascal has no native 16-bit math, so the launcher sets
-  `LARP_F16_NATIVE=0` and `LARP_INTERP_HIGH_HALF=0`, and the log warns if they are on for such a card.
-- **SV_Barycentrics refusal and the "list did not close" dump**: VODKA has neither the refusal nor needs that
-  diagnostic (the crash was fixed in meshemu); not ported. The borderless refit is already in VODKA.
-- `LARP_LEAVE_OUT` (foliage) is VODKA's `LARP_SKIP_PIPELINES` in the launcher.
+## Setup
+
+1. Download the zip from **Releases** and extract it to a new folder, e.g. `E:\VODKA-GTX10` (an SSD is better).
+   `vodka.exe`, `d3d12.dll`, `Play-GTX10.cmd` and the `meshemu` folder must be directly in it.
+2. Open PowerShell in that folder and run:
+   ```powershell
+   Get-ChildItem -Recurse | Unblock-File
+   powershell -ExecutionPolicy Bypass -Command "& .\scripts\get-runtimes.ps1 -Components D3D12,FSR"
+   ```
+   (DirectX 12 Agility runtime and AMD FSR; no DLSS or Streamline on GTX cards.)
+3. Once, as administrator (right-click PowerShell > Run as administrator), in that folder: `.\vodka.exe nvprofile`
+   (sets the NVIDIA driver profile VODKA needs).
+4. Back up your saves (`%LOCALAPPDATA%\larp\data`).
+5. Double-click **`Play-GTX10.cmd`**, drag in your game folder (the one with `game_scarlett_master.exe`), Enter.
+   The first start compiles 60,000-90,000 pipelines for your card: from 30 minutes to a few hours, once (again after
+   a driver update). Leave it running.
+6. In game, **F10 > Picture**: Upscaler **FSR**, Upscaler mode **balanced** or **quality**, Frame generator **FSR**,
+   Frame generation **2x**. **F9** shows the fps.
+
+Saves from LarpCity: copy `data\7952987A\saves` of your LarpCity folder to `%LOCALAPPDATA%\larp\data\7952987A\saves`
+with the game closed (rename the existing folder first, as a backup).
+
+## What it changes from VODKA
+
+- **Mesh shader emulation** ([meshemu](third-party/meshemu) by JamieTheAnything, with the GTX10 pack's fixes): a
+  `d3d12.dll` beside `vodka.exe` runs the title's mesh draws as compute + draws.
+- **Rays that all miss** (`LARP_RT_MISS=1`): no hardware ray tracing needed; replacement shaders that trace are passed
+  over.
+- **A stand-in for the indirect light** (from VIctory-Hydra via the pack), tuned live in `ambient-live.txt`
+  (keys in `REGLAGES.md`, in French): without it interiors are black.
+- NaN scrub and card choice (from AMRIATO), far shadow cascades without mesh objects (from darner-nomesh-patch),
+  render scales 0.45 and 0.4, the 32-bit shader math Pascal needs (VODKA's 16-bit translations off).
+- `Play-GTX10.cmd`: 6 compile threads (VODKA keeps 2 in the world), tree leaves and heat haze left out for speed
+  (`GTX10_FOLIAGE=1` in `config-gtx10.cmd` draws them, about 20 ms a frame slower), everything else in F10.
+
+Details of the port: what came from the pack and what was adapted to VODKA's code are listed in the commits of the
+`pascal-gtx10` branch.
+
+## Known issues
+
+- Tree and palm leaves are off by default (see above).
+- Glossy floors by day and wrong indoor daylight: reflections without ray tracing.
+- Water shows blocks now and then.
+- 5 compute shaders do not translate and are skipped; no visible effect noticed so far.
+- Tested on one GTX 1080 Ti only. Other GTX 10 cards (6-8 GB) may need the 0.4 or 0.45 render scale.
+
+If it crashes: `Play-GTX10.cmd dred`, then attach the log from `logs\` to an Issue.
 
 ## Building
 
-1. VODKA as usual: `scripts\build-release.ps1` (writes `dist\vodka-win64`).
-2. The patch and the GTX 10 files into that folder: `scripts\build-meshemu.ps1` (needs VS C++ tools, Rust, Python).
-3. Runtimes: `scripts\get-runtimes.ps1 -Components D3D12,FSR` in the release folder (no DLSS/Streamline/MFG on GTX).
-4. Play with `Play-GTX10.cmd`.
+Push to the `pascal-gtx10` branch: `.github/workflows/pascal-build.yml` builds `vodka.exe` and the patch on Windows.
+A tag `v*-gtx10*` also publishes a pre-release (skuza's VODKA release zip with this build put in). By hand:
+`scripts\build-release.ps1`, then `scripts\build-meshemu.ps1` (Visual Studio C++ tools, Rust, Python 3).
 
-## Testing on a GTX 10 card (what to report)
+## Credits and licence
 
-1. The log's first lines: `mesh shaders: the mesh shader patch's d3d12.dll ... is loaded`, `host device: mesh shaders
-   supported=true emulated=true`, the card the device was made on, and no f16 warning.
-2. The first start compiles ~60,000 pipelines (30 min to 2.5 h). A driver crash then: `LARP_PIPELINE_WORKERS=1`.
-3. In game: is the world drawn (ground, buildings, people, cars)? Interiors lit? fps from F9, compared with the pack on
-   LarpCity at the same spot.
-4. If it crashes: `Play-GTX10.cmd dred` and the log in `logs\`.
-
-Known from the pack: no tree leaves by default (`GTX10_FOLIAGE=1` draws them, ~20 ms a frame), glossy floors by day,
-water blocks now and then, a `DEVICE_HUNG` on one GTX 1070 Ti.
+VODKA by skuza; larp by its authors; the GTX10 pack by cicicitroen; meshemu by JamieTheAnything; fixes carried by the
+pack from VIctory-Hydra, AMRIATO and darner-nomesh-patch. All GPL-3.0-or-later; this fork too (see `LICENSE`).

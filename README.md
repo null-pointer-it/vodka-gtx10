@@ -1,5 +1,10 @@
 # VODKA
 
+> **This is an unofficial fork for GTX 10 (Pascal) cards**: VODKA with the GTX10 pack (mesh shader emulation, no
+> hardware ray tracing needed). Setup, measurements, credits and known issues: **[pascal/README.md](pascal/README.md)**.
+> Downloads: **Releases**. Not supported by skuza: report problems in this repository's Issues, not in VODKA's community.
+> The rest of this page is VODKA's own README.
+
 **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.

@@ -20,12 +20,13 @@ if not exist "%VODKA_ROOT%\meshemu\tools\meshemu-conv.exe" ( echo meshemu\tools\
 rem The card: part of its name ("1080 Ti" if the PC has two GTX 10 cards). Unset: the card with the most VRAM.
 set "LARP_ADAPTER=%GTX10_CARD%"
 set "LARP_DISPLAY_MODE=borderless"
-rem Output 1920x1080; the picture is rendered at 0.4 of it and upscaled by FSR 3.1 (F10 > upscaler mode to change).
+rem Output 1920x1080. Upscaler, its mode and sharpening are left to F10 (Picture), so they can be changed in game;
+rem on a GTX 1080 Ti: FSR, mode balanced (about 23 fps) or quality (about 22), frame generator FSR, 2x.
 set "LARP_RESOLUTION=1920x1080"
 set "LARP_FSR_PATH=%VODKA_ROOT%\fsr"
-set "LARP_UPSCALER=fsr"
-set "LARP_UPSCALER_SCALE=0.4"
-set "LARP_SHARPENING=0.5"
+rem "LARP_UPSCALER=fsr"
+rem "LARP_UPSCALER_SCALE=0.4"
+rem "LARP_SHARPENING=0.5"
 rem No DLSS, Streamline, Reflex or frame generation on a GTX card.
 set "LARP_DLSS_PATH="
 set "LARP_STREAMLINE_DIR="
@@ -37,8 +38,8 @@ set "LARP_RT=off"
 rem Pascal has no native 16-bit shader math: VODKA's f16 translations (on by default) would be refused.
 set "LARP_F16_NATIVE=0"
 set "LARP_INTERP_HIGH_HALF=0"
-rem 2 compile threads: more crashed the GTX 10 driver (nvwgf2umx.dll) now and then.
-set "LARP_PIPELINE_WORKERS=2"
+rem 6 compile threads for the first compilation; in the world VODKA caps them at 2 (more crashed the GTX 10 driver).
+set "LARP_PIPELINE_WORKERS=6"
 
 rem Programs left out. 3 indirect-light programs that walk RT structures nothing builds (white grain indoors);
 rem then the 34 heaviest mesh programs (tree and palm leaves, trails, heat haze: ~20 ms a frame on a GTX 1080),
@@ -60,7 +61,7 @@ set "LARP_PERF_OVERLAY_COMPACT=1"
 if /i "%~1"=="precompile" set "LARP_PRELOAD=1"
 if /i "%~1"=="dred" set "LARP_D3D12_DRED=1"
 
-echo First start: about 60,000 pipelines are compiled for your card (30 minutes to 2.5 hours, once, and again after
+echo First start: 60,000 to 90,000 pipelines are compiled for your card (about 30 minutes to a few hours, once, and after
 echo a driver update). Recommended graphics settings for a GTX 10 are in settings-gtx10.ini (apply them in F10).
 if not exist "%VODKA_ROOT%\logs" mkdir "%VODKA_ROOT%\logs"
 rem Mesh pairs seen in earlier runs converted to the fast "corner" path (a few seconds).

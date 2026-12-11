@@ -1424,10 +1424,11 @@ fn next(worker: usize) -> Arc<Pending> {
 /// 83,579 listed pipelines anew in 253 s.
 fn worker_count() -> usize {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    // GTX10 pack: with the mesh shader patch (a GTX 10 card), NVIDIA's
-    // compiler (nvwgf2umx.dll) crashed now and then with more than 2
-    // threads compiling in play; 2 unless `LARP_PIPELINE_WORKERS` says.
-    let default = if crate::meshemu::patch() { 2 } else { (logical * 3 / 4).clamp(2, 24) };
+    // GTX10 pack: with the mesh shader patch (a GTX 10 card), at most 6
+    // (the pack's count for the first compilation; in the world the pool's
+    // own cap keeps 2, where NVIDIA's compiler crashed with more).
+    let default = (logical * 3 / 4).clamp(2, 24);
+    let default = if crate::meshemu::patch() { default.min(6) } else { default };
     let workers = std::env::var("LARP_PIPELINE_WORKERS")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
