@@ -73,6 +73,9 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
+    /// GTX 10: the tree and palm leaves, trails and heat haze listed in
+    /// `LARP_FOLIAGE_PIPELINES` (`larp_gpu::pipeline::ask_foliage`): 0 left out, 1 drawn.
+    Foliage,
 }
 
 impl Target {
@@ -96,6 +99,7 @@ impl Target {
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::Foliage => Some("off"),
         }
     }
 
@@ -118,7 +122,8 @@ impl Target {
             | Target::DisplayMode
             | Target::Hdr
             | Target::CrowdDensity
-            | Target::TrafficDensity => false,
+            | Target::TrafficDensity
+            | Target::Foliage => false,
         }
     }
 }
@@ -492,9 +497,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart), or MVFG, the layer's own from the motion vectors (any card, up to 4x; GTX 10 pack).",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0), c("mvfg", 4.0)],
         when: When::Now,
         env: Some("LARP_FRAME_GENERATOR"),
     },
@@ -607,6 +612,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY_SCALE,
         when: When::Now,
         env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "foliage",
+        page: Page::Picture,
+        label: "Tree leaves and heat haze",
+        about: "GTX 10: draws the tree and palm leaves, trails and heat haze (the heaviest programs on these cards; about 1.5 fps on a GTX 1080 Ti, more on slower cards).",
+        target: Target::Foliage,
+        choices: SWITCH,
+        when: When::Start("switching them while the title draws hung the card (GTX 1080 Ti)"),
+        env: Some("LARP_FOLIAGE"),
     },
     Setting {
         key: "scaling_mode",

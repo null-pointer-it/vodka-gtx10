@@ -24,6 +24,8 @@ Measured from the logs, in the world, frame generation off unless noted:
 VODKA 0.5.5 GTX 10 build, quality (1280x720): ~22 fps, ~20 in the busiest parts of the city.
 
 With FSR frame generation 2x the screen shows about twice those numbers (input still follows the real frame rate).
+With MVFG 3x at balanced: ~24 fps real frames (median 23, slowest 5 % ~20), the same as without it, and the screen
+shows up to three times that. Tree leaves on cost ~1.5 fps (22.0 instead of 23.5 at balanced).
 Not the exact same spots in both, but consistent across runs: roughly 30-70 % more fps than LarpCity + the pack at the
 same resolution, and much steadier frame times.
 
@@ -59,9 +61,12 @@ with the game closed (rename the existing folder first, as a backup).
   (keys in `REGLAGES.md`, in French): without it interiors are black.
 - NaN scrub and card choice (from AMRIATO), far shadow cascades without mesh objects (from darner-nomesh-patch),
   render scales 0.45 and 0.4, the 32-bit shader math Pascal needs (VODKA's 16-bit translations off).
-- `Play-GTX10.cmd`: 6 compile threads (VODKA keeps 2 in the world), tree leaves and heat haze left out for speed
-  (`GTX10_FOLIAGE=1` in `config-gtx10.cmd` draws them: about 20 ms a frame slower on a GTX 1080,
-  but only ~1.5 fps on a GTX 1080 Ti at balanced, so on faster cards it is worth turning on), everything else in F10.
+- `Play-GTX10.cmd`: 6 compile threads (VODKA keeps 2 in the world), everything else in F10.
+- **F10 → Tree leaves and heat haze** (off by default, takes effect at the next start): the 34 heaviest programs on these cards. About
+  20 ms a frame on a GTX 1080, but only ~1.5 fps on a GTX 1080 Ti at balanced, so on faster cards it is worth turning on.
+- **MVFG frame generation** (ported from PascalVODKA): F10 → Frame generator `mvfg`, Frame generation 2x/3x/4x.
+  Any card, from the game's motion vectors; a fast camera turn shows the real frame (`LARP_FG_TURN_RESET`, degrees).
+  The HUD is generated with the picture, so it can smear a little on generated frames.
 
 Details of the port: what came from the pack and what was adapted to VODKA's code are listed in the commits of the
 `pascal-gtx10` branch.
@@ -74,7 +79,7 @@ Details of the port: what came from the pack and what was adapted to VODKA's cod
 - **VODKA's warm manifest is off** (`LARP_WARM_MANIFEST=0` in `Play-GTX10.cmd`): with it, the mesh shader patch gets
   empty mesh pipelines and models are black or missing. It only shortens the start (by about 10 s here).
 - If textures look missing right after loading a save, give them a few seconds to stream in.
-- Tree and palm leaves are off by default (see above; on a GTX 1080 Ti they cost only ~1.5 fps, worth turning on).
+- Tree and palm leaves are off by default: F10 → Tree leaves and heat haze (see above).
 - Glossy floors by day and wrong indoor daylight: reflections without ray tracing.
 - Water shows blocks now and then.
 - 5 compute shaders do not translate and are skipped; no visible effect noticed so far.
@@ -91,4 +96,5 @@ A tag `v*-gtx10*` also publishes a pre-release (skuza's VODKA release zip with t
 ## Credits and licence
 
 VODKA by skuza; larp by its authors; the GTX10 pack by cicicitroen; meshemu by JamieTheAnything; fixes carried by the
-pack from VIctory-Hydra, AMRIATO and darner-nomesh-patch. All GPL-3.0-or-later; this fork too (see `LICENSE`).
+pack from VIctory-Hydra, AMRIATO and darner-nomesh-patch; MVFG by Omnicrash (LarpCity), ported to VODKA by
+Ausbloke in [PascalVODKA](https://github.com/CheatoOfficial/pascalvodka). All GPL-3.0-or-later; this fork too (see `LICENSE`).

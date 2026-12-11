@@ -40,16 +40,18 @@ rem Pascal has no native 16-bit shader math: VODKA's f16 translations (on by def
 set "LARP_F16_NATIVE=0"
 set "LARP_INTERP_HIGH_HALF=0"
 rem 6 compile threads for the first compilation; in the world VODKA caps them at 2 (more crashed the GTX 10 driver).
-set "LARP_PIPELINE_WORKERS=6"
+if not defined LARP_PIPELINE_WORKERS set "LARP_PIPELINE_WORKERS=6"
 rem VODKA 0.5.5's warm manifest (faster start) leaves mesh pipelines empty through the mesh shader patch:
 rem black and missing models. Off: the start takes about 10 s more. LARP_WARM_MANIFEST=1 in config-gtx10.cmd tries it.
 if not defined LARP_WARM_MANIFEST set "LARP_WARM_MANIFEST=0"
+rem MVFG frame generation: a camera turn of more than 8 degrees between two frames shows the real frame
+if not defined LARP_FG_TURN_RESET set "LARP_FG_TURN_RESET=8"
 
-rem Programs left out. 3 indirect-light programs that walk RT structures nothing builds (white grain indoors);
-rem then the 34 heaviest mesh programs (tree and palm leaves, trails, heat haze: ~20 ms a frame on a GTX 1080),
-rem unless GTX10_FOLIAGE=1 in config-gtx10.cmd.
+rem Programs left out: 3 indirect-light programs that walk RT structures nothing builds (white grain indoors).
+rem The 34 heaviest mesh programs (tree and palm leaves, trails, heat haze: ~20 ms a frame on a GTX 1080)
+rem are left out while F10 > "Tree leaves and heat haze" is off (the default); takes effect at the next start.
 set "LARP_SKIP_PIPELINES=f22a76fcb967ee59,b58eb3ca6ee46427,f607780aa8e502d0"
-if not "%GTX10_FOLIAGE%"=="1" set "LARP_SKIP_PIPELINES=%LARP_SKIP_PIPELINES%,731a39171b568298,0689ff63c4110813,0bd4d80ad23b106b,0f50af1be3633c5d,0f879447719307b5,1b452f915a65af31,1da5c48360826443,1fa93fcea4869fa8,21bd00836e1dfae5,2261729d62078bd2,2eae3bf926b79044,42b6510162772158,43f1eb1e02831859,45f081396c2c59ba,5611868d96681884,65f77591e75b781c,66516eaaae261850,89a622617919c92a,93b71ecaee341239,969b0dc13fe4d6a0,99f5de5ca3f68845,adc5c689b0552cc2,b70dfc8aaa0649f6,cf9a75aeef0b1088,d1851dbae229da40,d62bc405f614313a,d9b6b0349db3f236,e448056c76f7cba9,e4bb2bfc0f37588a,f607be37ee4fba77,f9c79a2d484bd75a,fca4fd326dbece4d,fcb7cd662bb7c0fb,ff2afa5e9a460ff0"
+set "LARP_FOLIAGE_PIPELINES=731a39171b568298,0689ff63c4110813,0bd4d80ad23b106b,0f50af1be3633c5d,0f879447719307b5,1b452f915a65af31,1da5c48360826443,1fa93fcea4869fa8,21bd00836e1dfae5,2261729d62078bd2,2eae3bf926b79044,42b6510162772158,43f1eb1e02831859,45f081396c2c59ba,5611868d96681884,65f77591e75b781c,66516eaaae261850,89a622617919c92a,93b71ecaee341239,969b0dc13fe4d6a0,99f5de5ca3f68845,adc5c689b0552cc2,b70dfc8aaa0649f6,cf9a75aeef0b1088,d1851dbae229da40,d62bc405f614313a,d9b6b0349db3f236,e448056c76f7cba9,e4bb2bfc0f37588a,f607be37ee4fba77,f9c79a2d484bd75a,fca4fd326dbece4d,fcb7cd662bb7c0fb,ff2afa5e9a460ff0"
 rem Far sun shadow cascades without mesh objects (+3 %% fps, shorter shadows far away): GTX10_SHADOWS=far.
 set "LARP_SKIP_SHADOW_MESH=%GTX10_SHADOWS%"
 
@@ -92,8 +94,6 @@ if not exist "%GAME%\game_scarlett_master.exe" ( echo game_scarlett_master.exe n
   echo set "GTX10_GAME=%GAME%"
   echo rem Part of the card's name; empty: the card with the most VRAM.
   echo set "GTX10_CARD=GTX 10"
-  echo rem 1: draw tree and palm leaves, trails and heat haze ^(~20 ms a frame slower^).
-  echo set "GTX10_FOLIAGE="
   echo rem far: far sun shadows without mesh objects ^(+3 %% fps^).
   echo set "GTX10_SHADOWS="
 )

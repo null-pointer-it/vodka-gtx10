@@ -770,6 +770,56 @@ pub(crate) fn set_live_skips(value: &str) {
     tracing::info!(n, "pipelines skipped live (skip= in LARP_AMBIENT_LIVE): updated");
 }
 
+/// GTX 10: the foliage programs (`LARP_FOLIAGE_PIPELINES`, put there by `Play-GTX10.cmd`), left out
+/// while the F10 option `foliage` is off (read at the start: switching it while the title draws hung the card).
+static FOLIAGE: OnceLock<Vec<String>> = OnceLock::new();
+static FOLIAGE_DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn foliage_hashes() -> &'static [String] {
+    FOLIAGE.get_or_init(|| parse_skip_hashes(&std::env::var("LARP_FOLIAGE_PIPELINES").unwrap_or_default()))
+}
+
+/// The F10 option `foliage`: draws (`true`) or leaves out the foliage programs.
+pub fn ask_foliage(drawn: bool) {
+    let n = foliage_hashes().len();
+    let was = FOLIAGE_DRAWN.swap(drawn, std::sync::atomic::Ordering::Relaxed);
+    if was != drawn {
+        tracing::info!(drawn, programs = n, "foliage (tree leaves, trails, heat haze): changed");
+    }
+}
+
+/// What the option `foliage` does now, for the menu.
+pub fn foliage_status() -> String {
+    let n = foliage_hashes().len();
+    if n == 0 {
+        "no foliage programs listed (LARP_FOLIAGE_PIPELINES)".to_owned()
+    } else if FOLIAGE_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+        format!("drawn ({n} programs)")
+    } else {
+        format!("left out ({n} programs)")
+    }
+}
+
+/// The skips that keep a pipeline from being made at all (`LARP_SKIP_PIPELINES`); not the foliage or
+/// live ones, whose pipelines are made so they can come back while the title runs.
+pub(crate) fn skipped_at_make(shaders: &[Arc<Shader>]) -> Option<&str> {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    let hashes = HASHES.get_or_init(|| {
+        let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
+        parse_skip_hashes(&value)
+    });
+    // VODKA: a pipeline with a culling shader is never skipped.
+    if shaders.iter().any(|shader| shader.cull) {
+        return None;
+    }
+    if !hashes.is_empty() {
+        if let Some(shader) = shaders.iter().find(|shader| hashes.contains(&shader.hash)) {
+            return Some(shader.hash.as_str());
+        }
+    }
+    None
+}
+
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     let hashes = HASHES.get_or_init(|| {
@@ -783,6 +833,14 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     if !hashes.is_empty() {
         if let Some(shader) = shaders.iter().find(|shader| hashes.contains(&shader.hash)) {
             return Some(shader.hash.as_str());
+        }
+    }
+    if !FOLIAGE_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+        let foliage = foliage_hashes();
+        if !foliage.is_empty() {
+            if let Some(shader) = shaders.iter().find(|shader| foliage.contains(&shader.hash)) {
+                return Some(shader.hash.as_str());
+            }
         }
     }
     if LIVE_SKIPS_ON.load(std::sync::atomic::Ordering::Relaxed) {
