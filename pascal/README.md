@@ -60,7 +60,8 @@ with the game closed (rename the existing folder first, as a backup).
 - NaN scrub and card choice (from AMRIATO), far shadow cascades without mesh objects (from darner-nomesh-patch),
   render scales 0.45 and 0.4, the 32-bit shader math Pascal needs (VODKA's 16-bit translations off).
 - `Play-GTX10.cmd`: 6 compile threads (VODKA keeps 2 in the world), tree leaves and heat haze left out for speed
-  (`GTX10_FOLIAGE=1` in `config-gtx10.cmd` draws them, about 20 ms a frame slower), everything else in F10.
+  (`GTX10_FOLIAGE=1` in `config-gtx10.cmd` draws them: about 20 ms a frame slower on a GTX 1080,
+  but only ~1.5 fps on a GTX 1080 Ti at balanced, so on faster cards it is worth turning on), everything else in F10.
 
 Details of the port: what came from the pack and what was adapted to VODKA's code are listed in the commits of the
 `pascal-gtx10` branch.
@@ -73,7 +74,7 @@ Details of the port: what came from the pack and what was adapted to VODKA's cod
 - **VODKA's warm manifest is off** (`LARP_WARM_MANIFEST=0` in `Play-GTX10.cmd`): with it, the mesh shader patch gets
   empty mesh pipelines and models are black or missing. It only shortens the start (by about 10 s here).
 - If textures look missing right after loading a save, give them a few seconds to stream in.
-- Tree and palm leaves are off by default (see above).
+- Tree and palm leaves are off by default (see above; on a GTX 1080 Ti they cost only ~1.5 fps, worth turning on).
 - Glossy floors by day and wrong indoor daylight: reflections without ray tracing.
 - Water shows blocks now and then.
 - 5 compute shaders do not translate and are skipped; no visible effect noticed so far.
