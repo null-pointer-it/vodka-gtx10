@@ -22,6 +22,7 @@ Measured from the logs, in the world, frame generation off unless noted:
 | 1472x832 (ultra quality) | ~20 fps | - |
 
 VODKA 0.5.5 GTX 10 build, quality (1280x720): ~22 fps, ~20 in the busiest parts of the city.
+VODKA 0.6.0 GTX 10 build, balanced with MVFG 3x, 26 min in the city: 23.4 fps real frames (0.5.5: 22.8), slowest 5 % 19.8.
 
 With FSR frame generation 2x the screen shows about twice those numbers (input still follows the real frame rate).
 With MVFG 3x at balanced: ~24 fps real frames (median 23, slowest 5 % ~20), the same as without it, and the screen
