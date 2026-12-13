@@ -1351,6 +1351,11 @@ function renderFactsBarInner(): string {
       <span class="dot ok"></span>
       <span>${esc(gpuLine)}</span>
     </span>
+    ${hardware?.noMeshShaders ? `
+    <span class="fact-item" title="${esc(t('No mesh shaders on this card: vodka.exe applies the GTX 10 profile (mesh shader emulation, no ray tracing, 32-bit shader math, 6 compile threads, the indirect light stand-in). The log says GTX 10 profile: on.'))}">
+      <span class="dot ok"></span>
+      <span>${esc(t('GTX 10 profile'))}</span>
+    </span>` : ''}
     <button type="button" class="fact-item clickable" id="fact-game" data-jump-settings="game" data-focus-path="gameDir" title="${esc(config.paths.gameDir)}">
       ${icons.folder}
       <span>${esc(gameName)}</span>

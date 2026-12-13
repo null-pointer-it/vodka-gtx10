@@ -127,6 +127,8 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vendorId: number | null
+  /** A card without mesh shaders (GTX 10 and older): vodka.exe runs its GTX 10 profile. */
+  noMeshShaders?: boolean
   vramBytes: number | null
   logicalCores: number
   os: string

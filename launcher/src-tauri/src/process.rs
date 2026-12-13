@@ -611,6 +611,16 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         child.env("LARP_DSTORAGE_CACHE_GB", cap.to_string());
     }
 
+    // A card without mesh shaders (GTX 10 and older): nothing it cannot do. `vodka.exe` applies
+    // the rest of the GTX 10 profile itself (and overrules these too, for other launchers).
+    if crate::hardware::detect().no_mesh_shaders {
+        child
+            .env("LARP_RT", "off")
+            .env_remove("LARP_DLSS_PATH")
+            .env_remove("LARP_STREAMLINE_DIR")
+            .env_remove("LARP_MFG_UNLOCKER");
+    }
+
     child
         .arg("run")
         .arg(paths.game_dir.join(GAME_EXE))

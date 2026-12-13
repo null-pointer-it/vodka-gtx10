@@ -5,6 +5,10 @@ use serde::Serialize;
 pub struct Hardware {
     pub gpu: Option<String>,
     pub vendor_id: Option<u32>,
+    /// A card without mesh shaders (GTX 10, GTX 9, their TITANs, Quadro P/M, TITAN V): `vodka.exe`
+    /// applies the GTX 10 profile there (`apps/larp/src/gtx10_profile.rs`), and the launcher asks
+    /// for nothing such a card cannot do (no hardware ray tracing, DLSS or Streamline).
+    pub no_mesh_shaders: bool,
     vram_bytes: Option<usize>,
     logical_cores: usize,
     os: String,
@@ -67,12 +71,14 @@ pub fn detect() -> Hardware {
     } else {
         "Windows".into()
     };
+    let gpu = adapter.as_ref().map(|desc| {
+        String::from_utf16_lossy(&desc.Description)
+            .trim_end_matches('\0')
+            .to_owned()
+    });
     Hardware {
-        gpu: adapter.as_ref().map(|desc| {
-            String::from_utf16_lossy(&desc.Description)
-                .trim_end_matches('\0')
-                .to_owned()
-        }),
+        no_mesh_shaders: gpu.as_deref().is_some_and(lacks_mesh_shaders),
+        gpu,
         vendor_id: adapter.as_ref().map(|desc| desc.VendorId),
         vram_bytes: adapter.map(|desc| desc.DedicatedVideoMemory),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
@@ -85,8 +91,32 @@ pub fn detect() -> Hardware {
     Hardware {
         gpu: None,
         vendor_id: None,
+        no_mesh_shaders: false,
         vram_bytes: None,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
         os: std::env::consts::OS.to_owned(),
+    }
+}
+
+/// Card names without mesh shaders, as `vodka.exe`'s GTX 10 profile reads them. Turing (GTX 16,
+/// RTX 20) and later have them.
+pub fn lacks_mesh_shaders(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["gtx 10", "gt 10", "gtx 9", "titan x", "titan v", "quadro p", "quadro m"]
+        .iter()
+        .any(|k| n.contains(k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lacks_mesh_shaders;
+
+    #[test]
+    fn cards_without_mesh_shaders() {
+        assert!(lacks_mesh_shaders("NVIDIA GeForce GTX 1080 Ti"));
+        assert!(lacks_mesh_shaders("NVIDIA TITAN Xp"));
+        assert!(!lacks_mesh_shaders("NVIDIA GeForce GTX 1660 SUPER"));
+        assert!(!lacks_mesh_shaders("NVIDIA GeForce RTX 3070"));
+        assert!(!lacks_mesh_shaders("AMD Radeon RX 6800 XT"));
     }
 }

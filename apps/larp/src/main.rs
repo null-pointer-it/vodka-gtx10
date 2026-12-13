@@ -7,9 +7,11 @@ mod agility;
 mod census;
 mod copyback;
 mod first_person_fov;
+mod gtx10_profile;
 mod heap_events;
 mod hooks;
 mod inspect;
+mod legacy_dirs;
 mod mips;
 mod mods;
 mod pieces;
@@ -282,6 +284,9 @@ fn main() -> Result<()> {
             jobs,
         } => {
             use translate::PrepareMode;
+            // The GTX 10 profile changes how shaders are translated: the same here as in `run`.
+            legacy_dirs::apply(false);
+            gtx10_profile::apply(false);
             // Include the faulting module in the launcher's current-run diagnostics.
             larp_loader::report_unhandled_crashes();
             let mode = prepare_mode.unwrap_or(if pipelines { PrepareMode::Full } else { PrepareMode::Fast });
@@ -297,6 +302,11 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
+            // A card without mesh shaders (GTX 10 and older): the GTX 10 profile, before anything
+            // reads the environment.
+            // Started by the launcher after playing without it: the cache and saves from before.
+            legacy_dirs::apply(true);
+            gtx10_profile::apply(execute);
             // Mods load before the title is mapped and started, as LarpCity's do.
             if execute {
                 mods::start_ultrawide(exe.parent());

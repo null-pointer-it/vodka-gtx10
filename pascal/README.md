@@ -33,7 +33,7 @@ same resolution, and much steadier frame times.
 ## Setup
 
 1. Download the zip from **Releases** and extract it to a new folder, e.g. `E:\VODKA-GTX10` (an SSD is better).
-   `vodka.exe`, `d3d12.dll`, `Play-GTX10.cmd` and the `meshemu` folder must be directly in it.
+   `vodka.exe`, `d3d12.dll` and the `meshemu` folder must be directly in it.
 2. Open PowerShell in that folder and run:
    ```powershell
    Get-ChildItem -Recurse | Unblock-File
@@ -43,7 +43,9 @@ same resolution, and much steadier frame times.
 3. Once, as administrator (right-click PowerShell > Run as administrator), in that folder: `.\vodka.exe nvprofile`
    (sets the NVIDIA driver profile VODKA needs).
 4. Back up your saves (`%LOCALAPPDATA%\larp\data`).
-5. Double-click **`Play-GTX10.cmd`**, drag in your game folder (the one with `game_scarlett_master.exe`), Enter.
+5. Start the game the normal VODKA way: the VODKA launcher (pick your game folder there, then Play), or
+   `vodka.exe run`. `vodka.exe` sees the GTX 10 card and applies the GTX 10 settings by itself (the log says
+   `GTX 10 profile: on`). `Play-GTX10.cmd` still works too, if you used it before.
    The first start compiles 60,000-90,000 pipelines for your card: from 30 minutes to a few hours, once (again after
    a driver update). Leave it running.
 6. In game, **F10 > Picture**: Upscaler **FSR**, Upscaler mode **balanced** or **quality**, Frame generator **FSR**,
@@ -62,7 +64,11 @@ with the game closed (rename the existing folder first, as a backup).
   (keys in `REGLAGES.md`, in French): without it interiors are black.
 - NaN scrub and card choice (from AMRIATO), far shadow cascades without mesh objects (from darner-nomesh-patch),
   render scales 0.45 and 0.4, the 32-bit shader math Pascal needs (VODKA's 16-bit translations off).
-- `Play-GTX10.cmd`: 6 compile threads (VODKA keeps 2 in the world), everything else in F10.
+- **The GTX 10 profile, built into `vodka.exe`**: on a card without mesh shaders (GTX 10, GTX 9, TITAN X/Xp/V,
+  Quadro P/M) it turns off what the card can't do (ray tracing, 16-bit shader math, DLSS and Streamline) even when the
+  launcher asks for it, and sets the pack's defaults where nothing else did (6 compile threads, the skipped and
+  foliage pipelines, the indirect light stand-in, the compact overlay). Before the game starts it also converts the
+  mesh pairs seen in earlier runs to the fast "corner" path. `LARP_GTX10_PROFILE=0` turns it off, `=1` forces it.
 - **F10 → Tree leaves and heat haze** (off by default, takes effect at the next start): the 34 heaviest programs on these cards. About
   20 ms a frame on a GTX 1080, but only ~1.5 fps on a GTX 1080 Ti at balanced, so on faster cards it is worth turning on.
 - **MVFG frame generation** (ported from PascalVODKA): F10 → Frame generator `mvfg`, Frame generation 2x/3x/4x.
@@ -86,7 +92,8 @@ Details of the port: what came from the pack and what was adapted to VODKA's cod
 - 5 compute shaders do not translate and are skipped; no visible effect noticed so far.
 - Tested on one GTX 1080 Ti only. Other GTX 10 cards (6-8 GB) may need the 0.4 or 0.45 render scale.
 
-If it crashes: `Play-GTX10.cmd dred`, then attach the log from `logs\` to an Issue.
+If it crashes: turn on **GPU crash details** in the launcher (Settings > Advanced; or `Play-GTX10.cmd dred`), play
+until it crashes again, then attach the log to an Issue.
 
 ## Building
 

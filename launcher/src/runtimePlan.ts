@@ -24,7 +24,8 @@ interface Selection {
 
 export function runtimePlan(packages: Package[], gpu: Hardware | undefined, selected: Selection) {
   const target = vendor(gpu)
-  const rtx = target === 'nvidia'
+  // GTX cards have no DLSS: FSR there, as on other vendors
+  const rtx = target === 'nvidia' && !gpu?.noMeshShaders && !/\bGTX 16/i.test(gpu?.gpu ?? '')
   const automatic = rtx ? 'dlss' : 'fsr'
   const provider = (value: string) =>
     value === 'default' || (!rtx && value === 'dlss') ? automatic : value

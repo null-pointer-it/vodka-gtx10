@@ -48,11 +48,28 @@ jobs:
         shell: pwsh
         run: cargo build --release -p larp --bin vodka
 
+      # The launcher, GTX 10 aware (launcher/): replaces skuza's vodka-launcher.exe in the zip.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build the launcher
+        shell: pwsh
+        working-directory: launcher
+        run: |
+          npm install -g pnpm
+          pnpm install --frozen-lockfile
+          pnpm run build
+          Push-Location src-tauri
+          cargo build --release --locked
+          Pop-Location
+
       - name: Collect
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item target\release\vodka.exe out
+          Copy-Item launcher\src-tauri\target\release\larp-launcher.exe out\vodka-launcher.exe
           if (Test-Path target\shader-replace) { Copy-Item target\shader-replace out -Recurse }
 
       - uses: actions/upload-artifact@v4
@@ -173,7 +190,7 @@ jobs:
           $notes = @"
           Unofficial VODKA build for GTX 10 (Pascal) cards: skuza's VODKA $env:UPSTREAM_TAG with the GTX10 pack (mesh shader emulation, no hardware ray tracing needed). Tested on one GTX 1080 Ti.
 
-          **Setup:** extract, run ``powershell -ExecutionPolicy Bypass -Command "& .\scripts\get-runtimes.ps1 -Components D3D12,FSR"`` in the folder, then double-click ``Play-GTX10.cmd``. Full steps, credits and known issues: README-GTX10.md in the zip.
+          **Setup:** extract, run ``powershell -ExecutionPolicy Bypass -Command "& .\scripts\get-runtimes.ps1 -Components D3D12,FSR"`` in the folder, then start ``vodka-launcher.exe``, choose your game folder and press Play. It sets itself up for GTX 10 cards; if you played with ``Play-GTX10.cmd`` before, your shader cache and saves are picked up automatically (the cmd still works too). Full steps, credits and known issues: README-GTX10.md in the zip.
 
           You need your own copy of the game; this release contains no game files.
 

@@ -48,4 +48,4 @@ foreach ($f in 'Play-GTX10.cmd', 'meshemu-corner-maj.ps1', 'ambient-live-default
 }
 '{0}  d3d12.dll' -f (Get-FileHash (Join-Path $Release 'd3d12.dll') -Algorithm SHA256).Hash
 '{0}  meshemu\tools\meshemu-conv.exe' -f (Get-FileHash (Join-Path $dest 'tools\meshemu-conv.exe') -Algorithm SHA256).Hash
-Write-Host "GTX 10 profile added to ${Release}: run Play-GTX10.cmd" -ForegroundColor Green
+Write-Host "GTX 10 files added to ${Release}: start it from the VODKA launcher (or Play-GTX10.cmd)" -ForegroundColor Green
