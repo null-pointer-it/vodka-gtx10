@@ -1,7 +1,9 @@
 # VODKA
 
 > **This is an unofficial fork for GTX 10 (Pascal) cards**: VODKA with the GTX10 pack (mesh shader emulation, no
-> hardware ray tracing needed). Setup, measurements, credits and known issues: **[pascal/README.md](pascal/README.md)**.
+> hardware ray tracing needed). Start it with the normal VODKA launcher: on a GTX 10 card it sets itself up (and picks
+> up the shader cache and saves of `Play-GTX10.cmd` if you used it before). Setup, measurements, credits and known
+> issues: **[pascal/README.md](pascal/README.md)**.
 > Downloads: **Releases**. Not supported by skuza: report problems in this repository's Issues, not in VODKA's community.
 > The rest of this page is VODKA's own README.
 

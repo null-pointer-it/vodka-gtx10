@@ -45,7 +45,8 @@ same resolution, and much steadier frame times.
 4. Back up your saves (`%LOCALAPPDATA%\larp\data`).
 5. Start the game the normal VODKA way: the VODKA launcher (pick your game folder there, then Play), or
    `vodka.exe run`. `vodka.exe` sees the GTX 10 card and applies the GTX 10 settings by itself (the log says
-   `GTX 10 profile: on`). `Play-GTX10.cmd` still works too, if you used it before.
+   `GTX 10 profile: on`). `Play-GTX10.cmd` still works too. If you played with it before, the launcher picks up its shader cache and saves
+   by itself (nothing is compiled again).
    The first start compiles 60,000-90,000 pipelines for your card: from 30 minutes to a few hours, once (again after
    a driver update). Leave it running.
 6. In game, **F10 > Picture**: Upscaler **FSR**, Upscaler mode **balanced** or **quality**, Frame generator **FSR**,
@@ -83,7 +84,7 @@ Details of the port: what came from the pack and what was adapted to VODKA's cod
 - **Every VODKA update recompiles most shaders** on GTX 10 cards (the translator changes, and NVIDIA's compiler for
   Pascal is slow): expect from tens of minutes to a few hours at the first start of a new release. More threads
   help at that menu: `set "LARP_PIPELINE_WORKERS=8"` in `config-gtx10.cmd` with 32 GB of RAM and 12+ threads.
-- **VODKA's warm manifest is off** (`LARP_WARM_MANIFEST=0` in `Play-GTX10.cmd`): with it, the mesh shader patch gets
+- **VODKA's warm manifest is off** (`LARP_WARM_MANIFEST=0` in the GTX 10 profile): with it, the mesh shader patch gets
   empty mesh pipelines and models are black or missing. It only shortens the start (by about 10 s here).
 - If textures look missing right after loading a save, give them a few seconds to stream in.
 - Tree and palm leaves are off by default: F10 → Tree leaves and heat haze (see above).
