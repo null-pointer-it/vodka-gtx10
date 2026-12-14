@@ -774,6 +774,12 @@ pub(crate) struct State {
     /// (`promoted_srvs`, `promoted_table_srvs`, `promoted_bundle`, `promoted_cbvs`),
     /// invalidated in O(1) on any epoch, write, texture-readiness, heap, or reset change.
     promoted_stage_cache: PromotedStageCache,
+    /// GTX 10 build: the host slots the promoted bindings of the last dispatch gave the
+    /// indirect light stand-in's two places (`crate::ambient::LIGHT`, `DEPTH`), each with
+    /// the title's descriptor address it was made from (`[light, depth]`, 0: none). A
+    /// replacement with promoted bindings (VODKA 0.7.2's temporal GI) leaves the title's
+    /// tables unbuilt, where the stand-in otherwise finds them.
+    stand_in_promoted: [(u64, u32); 2],
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
@@ -4202,6 +4208,7 @@ impl State {
             bundle_slots,
             bundle_scratch,
             promoted_stage_cache,
+            stand_in_promoted,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -4303,6 +4310,7 @@ impl State {
         *bundle_slots = SingleSlots::default();
         bundle_scratch.clear();
         promoted_stage_cache.invalidate();
+        *stand_in_promoted = [(0, 0); 2];
         *corner = None;
     }
 
@@ -6928,6 +6936,13 @@ impl State {
             // Past the host heap's end (NVIDIA cap) or not mirrored: the host
             // slot the stage's list for this table holds at the entry, built
             // at this bind ([`State::stand`]), with the title's record view.
+            // GTX 10 build: the slot the promoted bindings gave this place at this dispatch.
+            let at = table.wrapping_add(u64::from(offset / 8) * 32);
+            if let Some(&(_, index)) = self.stand_in_promoted.iter().find(|&&(from, _)| from != 0 && from == at)
+                && let Some(view) = crate::descriptor::view(at)
+            {
+                return Some((view, index, host));
+            }
             let s = self.table_slots[1].get(usize::from(slot)).filter(|s| s.table == table)?;
             let built: &Built = match s.described {
                 Described::Transient(_) => &s.built,
@@ -8930,6 +8945,9 @@ impl State {
     /// UAV (`kind`), to the shape-verified host slot that shows it and the
     /// byte bias of a raw buffer view: `(slot, bias)`.
     #[allow(clippy::too_many_arguments)]
+    /// [`Self::promoted_table_view_slot_inner`], keeping the slots it gives the indirect
+    /// light stand-in's two places ([`Self::stand_in_promoted`]), GTX 10 build.
+    #[allow(clippy::too_many_arguments)]
     fn promoted_table_view_slot(
         &mut self,
         list: &HostList,
@@ -8943,6 +8961,46 @@ impl State {
         encoded_shape: u8,
         kind: ResourceType,
         steady_out: &mut bool,
+    ) -> Option<(u32, u32)> {
+        let found = self.promoted_table_view_slot_inner(
+            list, host, heap, heap_key, staged_here, compute, table_slot, entry, encoded_shape, kind,
+        );
+        let uav = kind == ResourceType::Uav;
+        let place = |(slot, offset): (u8, u32)| (table_slot, entry) == (slot, offset / 8);
+        let which = if uav && place(crate::ambient::LIGHT) {
+            Some(0)
+        } else if !uav && place(crate::ambient::DEPTH) {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(which) = which
+            && compute
+            && let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(table_slot))
+        {
+            let shape = if uav { (encoded_shape & 0x3F) | crate::descriptor::host::UAV_SHAPE } else { encoded_shape };
+            let null = self.null_shape_slots.get(&(heap_key, shape)).copied();
+            self.stand_in_promoted[which] = match found {
+                Some((slot, _)) if Some(slot) != null => (table.wrapping_add(u64::from(entry) * 32), slot),
+                _ => (0, 0),
+            };
+        }
+        found
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn promoted_table_view_slot_inner(
+        &mut self,
+        list: &HostList,
+        host: &crate::descriptor::host::HostHeap,
+        heap: &crate::descriptor::Heap,
+        heap_key: usize,
+        staged_here: bool,
+        compute: bool,
+        table_slot: u8,
+        entry: u32,
+        encoded_shape: u8,
+        kind: ResourceType,
     ) -> Option<(u32, u32)> {
         use crate::descriptor::{DecodedRecord, stage};
         let uav = kind == ResourceType::Uav;
