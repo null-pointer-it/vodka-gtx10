@@ -517,11 +517,14 @@ pub fn migrate_core_exe(paths: &mut Paths, beside: Option<&Path>) -> bool {
             return true;
         }
     }
-    if (paths.larp_exe.as_os_str().is_empty() || !paths.larp_exe.is_file())
-        && let Some(dir) = beside
-    {
+    // GTX 10 build: the vodka.exe next to this launcher always wins over a saved path. The
+    // settings folder is shared by every VODKA install, so a path saved by skuza's VODKA (or by
+    // another copy of this build) would otherwise keep starting that other vodka.exe.
+    if let Some(dir) = beside {
         let beside_vodka = dir.join("vodka.exe");
-        if beside_vodka.is_file() {
+        if beside_vodka.is_file()
+            && !same_file::is_same_file(&beside_vodka, &paths.larp_exe).unwrap_or(false)
+        {
             paths.larp_exe = beside_vodka;
             return true;
         }
@@ -672,6 +675,23 @@ mod tests {
         };
         assert!(migrate_core_exe(&mut paths, None));
         assert_eq!(paths.larp_exe, vodka);
+    }
+
+    #[test]
+    fn vodka_exe_beside_the_launcher_wins_over_a_saved_path() {
+        let ours = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let here = ours.path().join("vodka.exe");
+        let there = other.path().join("vodka.exe");
+        fs::write(&here, b"gtx10").unwrap();
+        fs::write(&there, b"skuza").unwrap();
+        let mut paths = Paths {
+            larp_exe: there,
+            ..Paths::default()
+        };
+        assert!(migrate_core_exe(&mut paths, Some(ours.path())));
+        assert_eq!(paths.larp_exe, here);
+        assert!(!migrate_core_exe(&mut paths, Some(ours.path())));
     }
 
     #[test]
