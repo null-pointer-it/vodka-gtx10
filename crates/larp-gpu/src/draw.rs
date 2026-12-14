@@ -6944,10 +6944,16 @@ impl State {
             let view = crate::descriptor::view(table + u64::from(offset / 8) * 32)?;
             Some((view, word, host))
         };
+        // GTX 10 build: the role's fixed places are taken whether or not the program
+        // names them; a replacement with promoted bindings (VODKA 0.7.2's temporal GI,
+        // `34fb51b8a0312e82`) reaches them through `space2` and not through its tables.
+        let fixed_at: &[(u8, u32)] = if role == Role::Resolve { &[LIGHT, DEPTH] } else { &[] };
         let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
-            t.used.iter().find(|u| {
-                u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
-            })?;
+            if !fixed_at.contains(&(slot, offset)) {
+                t.used.iter().find(|u| {
+                    u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
+                })?;
+            }
             let (view, index, host) = at_slot(slot, offset)?;
             let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
             let resource = match view {
