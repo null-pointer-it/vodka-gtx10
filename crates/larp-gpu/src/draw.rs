@@ -10809,6 +10809,12 @@ impl State {
         // batch into a draw record, and executed with a draw signature while
         // the mesh pipeline is bound, where the patch puts its corner
         // pipeline: one step on the card, not three (ported from AMRIATO).
+        // GTX 10 build: what each mesh pipeline's indirect executions look like, once per
+        // pipeline: the patch draws one corner-way only with one record and no count, and the
+        // three-step way only with up to 64 records and no count (`meshemu` proxy).
+        if kind == MESH && crate::meshemu::patch() {
+            crate::meshemu::note_indirect(&p.name, max, count.is_some(), crate::meshemu::corner(&p.pso));
+        }
         if kind == MESH && max == 1 && count.is_none() {
             let vertices = crate::meshemu::corner(&p.pso);
             if vertices != 0
