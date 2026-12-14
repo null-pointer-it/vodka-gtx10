@@ -1234,6 +1234,10 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
+/// Replacements left out on GTX 10 cards: the temporal GI reprojection (black bands at the
+/// screen edges when turning, VODKA 0.7.2).
+const PASCAL_PASS_OVER: [&str; 1] = ["34fb51b8a0312e82"];
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
@@ -1244,6 +1248,16 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     // dropped; the translation, whose queries all miss, is used instead.
     if larp_shader::emit::sites::missed() && (!file.views.is_empty() || file.heap) {
         tracing::info!(hash, stage, "shader replacement passed over: it traces structures, LARP_RT_MISS=1 (the translation's queries miss)");
+        return None;
+    }
+    // GTX 10 build: VODKA 0.7.2's temporal GI reprojection replacement draws black
+    // bands at the screen edges when the camera turns on GTX 10 cards (the GTX 10
+    // profile, `LARP_RT_MISS=1`); the translation is used there. `LARP_PASCAL_GI_REPLACE=1` keeps it.
+    if PASCAL_PASS_OVER.iter().any(|h| h.eq_ignore_ascii_case(hash))
+        && larp_shader::emit::sites::missed()
+        && !std::env::var_os("LARP_PASCAL_GI_REPLACE").is_some_and(|v| v == "1")
+    {
+        tracing::info!(hash, stage, "shader replacement passed over: it draws wrong on GTX 10 cards (the translation is used)");
         return None;
     }
     let mut with = match with_views(host, &file.views) {
