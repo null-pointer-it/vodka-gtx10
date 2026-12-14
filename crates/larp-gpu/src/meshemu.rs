@@ -96,28 +96,6 @@ pub(crate) fn pascal_left_out(hash: &str) -> bool {
     PASCAL_HANGS.iter().any(|h| h.eq_ignore_ascii_case(hash)) && patch()
 }
 
-/// GTX 10 build: logs, once per pipeline and shape, an indirect mesh execution: its
-/// pipeline, records (`max`), whether a count buffer limits them, and the patch's corner
-/// vertices (0: no corner way). More than 64 records or a count buffer: the patch drops it
-/// unless it is drawn the corner way.
-pub(crate) fn note_indirect(name: &str, max: u32, count: bool, corner: u32) {
-    static SEEN: std::sync::Mutex<Vec<(String, u32, bool, u32)>> = std::sync::Mutex::new(Vec::new());
-    let key = (name.to_owned(), max.min(65), count, corner);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if seen.len() >= 2000 || seen.contains(&key) {
-        return;
-    }
-    seen.push(key);
-    let way = if max == 1 && !count && corner != 0 {
-        "corner"
-    } else if max <= 64 && !count {
-        "three-step"
-    } else {
-        "dropped by the patch"
-    };
-    tracing::info!(pipeline = %name, records = max, count, corner, way, "indirect mesh execution");
-}
-
 /// GTX 10 build: the most root DWORDs a mesh pipeline's root signature may take for the patch
 /// to add its three-step emulation parameters (a UAV, two SRVs and 3 constants: 9 DWORDs of 64).
 pub(crate) const MESHEMU_ROOT_DWORDS: u32 = 55;
