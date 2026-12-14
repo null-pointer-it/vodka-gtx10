@@ -1686,10 +1686,6 @@ impl HostPipeline {
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            // GTX 10 build, test: foliage the patch's three-step way (`LARP_FOLIAGE_THREESTEP`).
-            if let Some(ms) = mesh {
-                crate::meshemu::foliage_threestep(&ms.hash, code_bytes(&code(0)), code_bytes(&code(1)));
-            }
             let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
                 Ok(pso) => pso,
                 Err(e) => return rejected("mesh", e),
