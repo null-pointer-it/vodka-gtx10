@@ -112,6 +112,18 @@ pub(crate) fn note_lean(name: &str, root_dwords: u32) {
     tracing::info!(pipeline = %name, root_dwords, "mesh pipeline without a corner conversion: made without promoted bindings so the mesh shader patch can draw it");
 }
 
+/// GTX 10 build: a mesh pipeline without a corner conversion whose root signature is too full for
+/// the patch even without promoted bindings: the patch drops its draws. Once per pipeline, 200 at most.
+pub(crate) fn note_still_full(name: &str, root_dwords: u32) {
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() >= 200 || seen.iter().any(|n| n == name) {
+        return;
+    }
+    seen.push(name.to_owned());
+    tracing::warn!(pipeline = %name, root_dwords, max = MESHEMU_ROOT_DWORDS, "mesh pipeline without a corner conversion: root signature still too full for the mesh shader patch, its draws are dropped");
+}
+
 type Ask = unsafe extern "C" fn(*mut std::ffi::c_void) -> u32;
 
 /// The patch's `MeshemuCorner`, once its module is loaded; none without the
