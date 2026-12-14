@@ -29,6 +29,37 @@ pub const REPO: &str = "skuza-oss/vodka";
 pub enum Source {
     GitHub,
     Mirror,
+    /// The GTX 10 builds (null-pointer-it/vodka-gtx10): where this launcher
+    /// updates from. skuza's releases are only looked at to say that a newer
+    /// VODKA is out; installing one would drop GTX 10 support.
+    Gtx10,
+}
+
+/// The GTX 10 fork's releases: tags `vX.Y.Z-gtx10.N`, pre-releases, one zip
+/// `vodka-gtx10-<tag>.zip` and SHA256SUMS.txt each.
+pub const GTX10_REPO: &str = "null-pointer-it/vodka-gtx10";
+
+/// This build's GTX 10 version (`0.7.1-gtx10.1`): the tag the release
+/// workflow built (GitHub Actions sets `GITHUB_REF_NAME`), else the VODKA
+/// version with `-gtx10.0` (a local build, older than any release of it).
+pub fn current_version() -> String {
+    match option_env!("GITHUB_REF_NAME") {
+        Some(tag) if gtx10_tag(tag) => tag[1..].to_owned(),
+        _ => format!("{CURRENT_VERSION}-gtx10.0"),
+    }
+}
+
+/// `vX.Y.Z-gtx10.N`
+pub(crate) fn gtx10_tag(tag: &str) -> bool {
+    parse_semver(tag).is_some_and(|v| {
+        tag == format!("v{}.{}.{}-{}", v.major, v.minor, v.patch, v.pre)
+            && v.pre.strip_prefix("gtx10.").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// The VODKA version a GTX 10 version is built on (`0.7.1-gtx10.1` -> `0.7.1`).
+fn base_version(version: &str) -> String {
+    version.split_once('-').map_or(version, |(base, _)| base).to_owned()
 }
 
 impl Source {
@@ -36,6 +67,7 @@ impl Source {
         match self {
             Source::GitHub => "GitHub",
             Source::Mirror => "git.gtahub.st",
+            Source::Gtx10 => "GitHub (GTX 10)",
         }
     }
 
@@ -43,6 +75,7 @@ impl Source {
         match self {
             Source::GitHub => "https://api.github.com/repos/skuza-oss/vodka/releases",
             Source::Mirror => "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases",
+            Source::Gtx10 => "https://api.github.com/repos/null-pointer-it/vodka-gtx10/releases",
         }
     }
 
@@ -50,6 +83,7 @@ impl Source {
         match self {
             Source::GitHub => format!("https://github.com/{REPO}/releases"),
             Source::Mirror => "https://git.gtahub.st/skuza/vodka/releases".to_owned(),
+            Source::Gtx10 => format!("https://github.com/{GTX10_REPO}/releases"),
         }
     }
 }
@@ -74,6 +108,9 @@ pub struct UpdateInfo {
     pub checksums_url: Option<String>,
     /// Which release host this came from ("GitHub" or "git.gtahub.st").
     pub source: String,
+    /// skuza has released a newer VODKA than the newest GTX 10 build: said
+    /// in the launcher, with nothing to install.
+    pub upstream_note: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -285,14 +322,25 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The latest release, from GitHub or, when GitHub fails, from the mirror.
+/// The latest GTX 10 build, and a note when skuza has a newer VODKA that no
+/// GTX 10 build is made from yet.
 pub fn check() -> Result<UpdateInfo> {
-    match check_source(Source::GitHub) {
-        Ok(info) => Ok(info),
-        Err(github) => check_source(Source::Mirror).map_err(|mirror| {
-            anyhow!("Could not check for updates. GitHub: {github:#}. git.gtahub.st: {mirror:#}")
-        }),
+    let mut info = history::gtx10_latest().context("Could not check for GTX 10 updates")?;
+    let upstream = check_source(Source::GitHub).or_else(|_| check_source(Source::Mirror));
+    if let Ok(up) = upstream {
+        let ours = if is_newer(&info.current_version, &info.latest_version) {
+            base_version(&info.latest_version)
+        } else {
+            base_version(&info.current_version)
+        };
+        if is_newer(&ours, &up.latest_version) {
+            info.upstream_note = Some(format!(
+                "VODKA v{} is out. The GTX 10 build of it isn't ready yet; your version keeps working. Don't install skuza's release over this one, it has no GTX 10 support.",
+                up.latest_version
+            ));
+        }
     }
+    Ok(info)
 }
 
 fn check_source(source: Source) -> Result<UpdateInfo> {
@@ -320,7 +368,9 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vodka-win64.zip")?;
+        .context("Release is missing its zip")?;
+    // vodka-win64.zip for skuza's releases, vodka-gtx10-<tag>.zip for ours.
+    let asset_name = asset_url.rsplit('/').next().unwrap_or(ASSET_NAME);
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -352,8 +402,8 @@ fn download_verified_zip(
         sums_resp.status()
     );
     let sums_text = history::response_text(sums_resp, 64 * 1024).context("Reading SHA256SUMS.txt")?;
-    let expected_hash = parse_checksum(&sums_text, ASSET_NAME)
-        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {ASSET_NAME}"))?;
+    let expected_hash = parse_checksum(&sums_text, asset_name)
+        .with_context(|| format!("SHA256SUMS.txt did not contain a SHA-256 entry for {asset_name}"))?;
 
     emit_progress(
         app,
@@ -365,7 +415,7 @@ fn download_verified_zip(
     let mut response = client
         .get(asset_url)
         .send()
-        .context("Downloading vodka-win64.zip")?;
+        .with_context(|| format!("Downloading {asset_name}"))?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -426,7 +476,7 @@ fn download_verified_zip(
     let actual_hash = format!("{:x}", hasher.finalize());
     ensure!(
         actual_hash.eq_ignore_ascii_case(&expected_hash),
-        "SHA-256 mismatch for {ASSET_NAME}: expected {expected_hash}, got {actual_hash}"
+        "SHA-256 mismatch for {asset_name}: expected {expected_hash}, got {actual_hash}"
     );
 
     Ok(temp)
@@ -520,6 +570,61 @@ pub fn begin_close() -> bool {
     CLOSE_GATE.begin_close()
 }
 
+// Forward validation and portable relaunch adapted from pLexiiCoGrapher's #1394.
+struct UpdateTarget<'a> {
+    base: &'a Path,
+    current: &'a Path,
+    selected: &'a Path,
+    rollback: bool,
+}
+
+impl UpdateTarget<'_> {
+    fn root(&self) -> Result<PathBuf> {
+        let dir = if self.rollback {
+            install::rollback_root(self.base, self.current, self.selected)?
+        } else {
+            let exe = if self.selected.as_os_str().is_empty() {
+                self.current
+            } else {
+                ensure!(
+                    self.selected.file_name().is_some_and(|name| {
+                        name.eq_ignore_ascii_case("vodka.exe") || name.eq_ignore_ascii_case("larp.exe")
+                    }),
+                    "Select the VODKA executable (vodka.exe)"
+                );
+                crate::config::validate_path("larpExe", self.selected)?;
+                self.selected
+            };
+            exe.parent()
+                .filter(|dir| dir.is_absolute() && dir.is_dir())
+                .context("Could not determine VODKA install directory")?
+                .to_owned()
+        };
+        Ok(dir.canonicalize()?)
+    }
+
+    fn apply(
+        &self,
+        original_root: &Path,
+        package: install::Package,
+        launch: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<()> {
+        // Recheck the runner and any saved rollback selection after download.
+        // A junction may now resolve to a different, equally valid install.
+        ensure!(
+            self.root()? == original_root,
+            "Could not determine VODKA install directory"
+        );
+        install::apply(package, original_root, Some(self.current), |_| {
+            // The journal replaces this exact executable too. Relaunch it so
+            // portable paths and renamed launchers retain their .old cleanup.
+            // Only its bootstrap may migrate legacy settings.
+            launch(self.current)
+        })?;
+        Ok(())
+    }
+}
+
 /// Resolve the selected tag again. Only the official release hosts determine what to install.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
     let mut info = match version {
@@ -531,20 +636,13 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
     }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
-    let install_dir = if version.is_some() {
-        install::rollback_root(base, &current_exe, core_exe)?
-    } else if !core_exe.as_os_str().is_empty() {
-        core_exe
-            .parent()
-            .map(Path::to_owned)
-            .or_else(|| current_exe.parent().map(Path::to_owned))
-            .context("Could not determine VODKA install directory")?
-    } else {
-        current_exe
-            .parent()
-            .map(Path::to_owned)
-            .context("Could not determine VODKA install directory")?
+    let target = UpdateTarget {
+        base,
+        current: &current_exe,
+        selected: core_exe,
+        rollback: version.is_some(),
     };
+    let install_dir = target.root()?;
 
     let client = http_client(Duration::from_secs(300))?;
     let download = |info: &UpdateInfo| -> Result<install::Package> {
@@ -581,11 +679,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
         0,
         None,
     );
-    if version.is_some() {
-        // The configured folder might have changed during a long download.
-        install::rollback_root(base, &current_exe, core_exe)?;
-    }
-    let (_, installed_vodka_exe) = install::apply(package, &install_dir, Some(&current_exe), |target| {
+    target.apply(&install_dir, package, |exe| {
         emit_progress(
             app,
             "restarting",
@@ -593,22 +687,11 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, versio
             0,
             None,
         );
-        // A portable launcher may live outside the selected runner folder.
-        // Restart the same launcher so its config and saves stay selected.
-        let target = if version.is_some() { current_exe.as_path() } else { target };
-        process::command(target)
+        process::command(exe)
             .spawn()
-            .with_context(|| format!("Relaunching {}", target.display()))?;
+            .with_context(|| format!("Relaunching {}", exe.display()))?;
         Ok(())
     })?;
-    // Only a successful forward update may migrate a legacy runner.
-    if version.is_none() && installed_vodka_exe {
-        if let Ok(mut cfg) = Config::load(base)
-            && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
-        {
-            let _ = cfg.save(base);
-        }
-    }
     drop(transaction);
     app.exit(0);
     Ok(info)
@@ -686,6 +769,139 @@ mod tests {
 
     use super::*;
     use zip::write::SimpleFileOptions;
+
+    fn update_package() -> install::Package {
+        let mut zip = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+        for name in ["vodka.exe", "vodka-launcher.exe"] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"replacement").unwrap();
+        }
+        install::unpack(zip.finish().unwrap(), None).unwrap()
+    }
+
+    #[test]
+    fn update_target_rejects_invalid_or_changed_runners_before_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let current = base.join("launcher.exe");
+        let runner = base.join("vodka.exe");
+        let other = base.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(&current, b"launcher").unwrap();
+        fs::write(&runner, b"original").unwrap();
+        fs::write(other.join("game.exe"), b"unrelated").unwrap();
+        let target = UpdateTarget { base, current: &current, selected: &runner, rollback: false };
+        for path in [
+            other.clone(),
+            other.join("game.exe"),
+            other.join("larp.exe"),
+            "vodka.exe".into(),
+        ] {
+            assert!(UpdateTarget { selected: &path, ..target }.root().is_err());
+        }
+        let root = target.root().unwrap();
+        assert_eq!(root, base.canonicalize().unwrap());
+        // A valid runner in a different directory cannot authorize the original destination.
+        let changed = other.join("vodka.exe");
+        fs::write(&changed, b"other").unwrap();
+        let redirected = UpdateTarget { selected: &changed, ..target };
+        assert!(redirected.apply(&root, update_package(), |_| panic!()).is_err());
+        // Even an unchanged directory loses rollback authorization if the
+        // saved external selection disappears while downloading.
+        let config = base.join("launcher-config.json");
+        let saved = serde_json::json!({"paths": {"larpExe": changed}});
+        fs::write(&config, saved.to_string()).unwrap();
+        let rollback = UpdateTarget { rollback: true, ..redirected };
+        let external = rollback.root().unwrap();
+        fs::remove_file(&config).unwrap();
+        assert!(rollback.apply(&external, update_package(), |_| panic!()).is_err());
+        assert_eq!(fs::read(&changed).unwrap(), b"other");
+        assert_eq!(fs::read(&runner).unwrap(), b"original");
+        fs::remove_file(&runner).unwrap();
+        assert!(target.apply(&root, update_package(), |_| panic!()).is_err());
+        assert!(!runner.exists());
+        fs::create_dir(&runner).unwrap();
+        assert!(target.root().is_err());
+        assert_eq!(fs::read(&current).unwrap(), b"launcher");
+        assert!(!base.join("vodka-launcher.exe").exists());
+    }
+
+    #[test]
+    fn update_target_empty_selection_keeps_renamed_launcher_on_update_and_rollback() {
+        for rollback in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path();
+            let current = base.join("renamed.exe");
+            fs::write(&current, b"launcher").unwrap();
+            if rollback {
+                fs::write(base.join("vodka.exe"), b"original").unwrap();
+            }
+            let target = UpdateTarget { base, current: &current, selected: Path::new(""), rollback };
+            let root = target.root().unwrap();
+            target.apply(&root, update_package(), |exe| {
+                assert_eq!(exe, current);
+                assert_eq!(fs::read(append_suffix(exe, ".old")).unwrap(), b"launcher");
+                assert_eq!(fs::read(exe).unwrap(), b"replacement");
+                Ok(())
+            }).unwrap();
+            assert_eq!(fs::read(base.join("vodka.exe")).unwrap(), b"replacement");
+            assert_eq!(fs::read(base.join("vodka-launcher.exe")).unwrap(), b"replacement");
+            assert!(!base.join("launcher-config.json").exists());
+        }
+    }
+
+    #[test]
+    fn update_target_portable_restart_leaves_legacy_config_to_bootstrap() {
+        for saved in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let base = dir.path();
+            let current = base.join("portable.exe");
+            let config = base.join("launcher-config.json");
+            let runner = base.join("separate/larp.exe");
+            let core = runner.with_file_name("vodka.exe");
+            let launcher = runner.with_file_name("vodka-launcher.exe");
+            fs::create_dir(base.join("separate")).unwrap();
+            fs::write(&runner, b"legacy").unwrap();
+            fs::write(&current, b"portable").unwrap();
+            fs::write(&launcher, b"old launcher").unwrap();
+            let mut before = b"\xef\xbb\xbf".to_vec();
+            serde_json::to_writer(&mut before, &serde_json::json!({
+                "paths": {"larpExe": runner}, "futureSetting": true
+            })).unwrap();
+            if saved {
+                fs::write(&config, &before).unwrap();
+            }
+            let unchanged = || {
+                if saved {
+                    assert_eq!(fs::read(&config).unwrap(), before);
+                } else {
+                    assert!(!config.try_exists().unwrap());
+                }
+            };
+            let target = UpdateTarget { base, current: &current, selected: &runner, rollback: false };
+            let root = target.root().unwrap();
+            let restart = |exe: &Path| {
+                assert_eq!(exe, current);
+                assert_eq!(fs::read(exe).unwrap(), b"replacement");
+                assert_eq!(fs::read(&core).unwrap(), b"replacement");
+                unchanged();
+                bail!("synthetic launch failure")
+            };
+            let error = target.apply(&root, update_package(), restart).unwrap_err();
+            assert_eq!(error.to_string(), "synthetic launch failure");
+            unchanged();
+            assert!(!core.exists());
+            assert_eq!(fs::read(&runner).unwrap(), b"legacy");
+            assert_eq!(fs::read(&current).unwrap(), b"portable");
+            assert_eq!(fs::read(&launcher).unwrap(), b"old launcher");
+            assert!(!append_suffix(&current, ".old").exists());
+            target.apply(&root, update_package(), |exe| {
+                assert_eq!(exe, current);
+                Ok(())
+            }).unwrap();
+            unchanged();
+        }
+    }
 
     #[test]
     fn semver_ordering_handles_v_prefix_and_prereleases() {

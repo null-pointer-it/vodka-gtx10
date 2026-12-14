@@ -307,6 +307,11 @@ select:disabled {
   --link-hi: #2db2ea;
 }
 
+.rail-link.kofi.gtx10 {
+  --link-bg: #e0524f;
+  --link-hi: #f0625f;
+}
+
 .rail-link:hover {
   background: var(--link-hi);
 }

@@ -115,6 +115,8 @@ export interface UpdateInfo {
   assetSize: number | null
   checksumsUrl: string | null
   source?: string
+  /** GTX 10 build: skuza has a newer VODKA that no GTX 10 build is made from yet. */
+  upstreamNote?: string | null
 }
 
 export interface UpdateProgress {
@@ -142,7 +144,7 @@ export interface ProcessStatus {
   total: number | null
   failed: boolean
   cancelled: boolean
-  startupError: 'agility' | 'gameBuild' | null
+  startupError: 'agility' | 'gameBuild' | 'enhancedBarriers' | { d3d12: number } | null
 }
 
 export interface LogLine {
@@ -196,15 +198,16 @@ export interface Bindings {
   keyboardDriving: boolean
   vehicleAutoCenter: AutoCenterMode
   nativeActions: boolean
+  autoPadLayout: boolean
   wheelWeaponSwitch: boolean
   sprintMode: SprintMode
   keys: Record<string, string[]>
 }
 
 export interface BindingsPayload {
-  path: string
-  exists: boolean
-  bindings: Bindings
+  source: { path: string; digest: string | null }
+  bindings: Bindings | null
+  error: string | null
 }
 
 export interface SetupCheck {

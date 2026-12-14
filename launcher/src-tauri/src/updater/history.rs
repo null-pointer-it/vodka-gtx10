@@ -37,7 +37,7 @@ pub(super) fn response_text(response: reqwest::blocking::Response, limit: u64) -
 fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
     let client = http_client(Duration::from_secs(20))?;
     let mut request = client.get(format!("{}{suffix}", source.api()));
-    if source == Source::GitHub {
+    if source != Source::Mirror {
         request = request
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
@@ -59,10 +59,15 @@ fn fetch<T: DeserializeOwned>(source: Source, suffix: &str) -> Result<T> {
 
 fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Result<UpdateInfo> {
     let tag = release.tag_name.as_str();
-    ensure!(
-        !release.draft && !release.prerelease && stable(tag).is_some(),
-        "Expected a stable release"
-    );
+    let gtx10 = source == Source::Gtx10;
+    if gtx10 {
+        ensure!(!release.draft && gtx10_tag(tag), "Expected a GTX 10 release");
+    } else {
+        ensure!(
+            !release.draft && !release.prerelease && stable(tag).is_some(),
+            "Expected a stable release"
+        );
+    }
     if let Some(expected) = requested {
         ensure!(
             tag == expected,
@@ -91,16 +96,18 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
         );
         Ok(file)
     };
-    let zip = asset(ASSET_NAME)?;
+    let zip_name = if gtx10 { format!("vodka-gtx10-{tag}.zip") } else { ASSET_NAME.to_owned() };
+    let zip = asset(&zip_name)?;
     let sums = asset(CHECKSUMS_NAME)?;
     ensure!(
         (1..=MAX_RELEASE_ZIP).contains(&zip.size) && (1..=65536).contains(&sums.size),
         "Invalid release asset size"
     );
     let latest_version = tag[1..].to_owned();
+    let current = if gtx10 { current_version() } else { CURRENT_VERSION.to_owned() };
     Ok(UpdateInfo {
-        current_version: CURRENT_VERSION.to_owned(),
-        update_available: is_newer(CURRENT_VERSION, &latest_version),
+        update_available: is_newer(&current, &latest_version),
+        current_version: current,
         latest_version,
         release_name: release
             .name
@@ -112,6 +119,7 @@ fn info(source: Source, release: GitHubRelease, requested: Option<&str>) -> Resu
         asset_size: Some(zip.size),
         checksums_url: Some(sums.browser_download_url.clone()),
         source: source.name().to_owned(),
+        upstream_note: None,
     })
 }
 
@@ -127,6 +135,11 @@ pub(super) fn release(source: Source, tag: Option<&str>) -> Result<UpdateInfo> {
 }
 
 pub(super) fn rollback(tag: &str) -> Result<UpdateInfo> {
+    bail!("Rolling back isn't available in the GTX 10 build ({tag}); older GTX 10 builds are at https://github.com/{GTX10_REPO}/releases")
+}
+
+#[allow(dead_code)]
+fn rollback_upstream(tag: &str) -> Result<UpdateInfo> {
     rollback_version(tag)?;
     release(Source::GitHub, Some(tag)).or_else(|github| {
         release(Source::Mirror, Some(tag)).map_err(|mirror| {
@@ -151,11 +164,34 @@ fn list(source: Source) -> Result<Vec<UpdateInfo>> {
     let suffix = match source {
         Source::GitHub => "?per_page=100",
         Source::Mirror => "?limit=100",
+        Source::Gtx10 => "?per_page=30",
     };
     Ok(eligible(source, fetch(source, suffix)?))
 }
 
+/// The newest GTX 10 build (they are pre-releases, which `/latest` leaves out).
+pub(super) fn gtx10_latest() -> Result<UpdateInfo> {
+    let releases: Vec<GitHubRelease> = fetch(Source::Gtx10, "?per_page=30")?;
+    releases
+        .into_iter()
+        .filter_map(|release| info(Source::Gtx10, release, None).ok())
+        .max_by(|a, b| {
+            parse_semver(&a.latest_version)
+                .zip(parse_semver(&b.latest_version))
+                .map_or(std::cmp::Ordering::Equal, |(x, y)| x.cmp(&y))
+        })
+        .context("No GTX 10 release found")
+}
+
+/// No rollback in the GTX 10 launcher: skuza's older releases would put a
+/// runner without GTX 10 support in place. Older GTX 10 builds are on the
+/// fork's releases page.
 pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
+    Ok(Vec::new())
+}
+
+#[allow(dead_code)]
+fn previous_releases_upstream() -> Result<Vec<UpdateInfo>> {
     list(Source::GitHub).or_else(|github| {
         list(Source::Mirror).map_err(|mirror| {
             anyhow!("Could not list releases. GitHub: {github:#}. Mirror: {mirror:#}")
