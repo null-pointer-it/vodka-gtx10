@@ -1705,6 +1705,13 @@ impl HostPipeline {
                 drop(pso);
                 return Self::build(shaders, Some(g), quad, fallback, true);
             }
+            if lean
+                && root_dwords > crate::meshemu::MESHEMU_ROOT_DWORDS
+                && crate::meshemu::patch()
+                && crate::meshemu::corner(&pso) == 0
+            {
+                crate::meshemu::note_still_full(&format!("{shaders:?}"), root_dwords);
+            }
             crate::host::name(&pso, || format!("{shaders:?}"));
             let pso_unk = pso.cast::<windows::core::IUnknown>().ok();
             let root_unk = root.cast::<windows::core::IUnknown>().ok();
