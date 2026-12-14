@@ -22,16 +22,19 @@ interface Selection {
   unlocker: boolean
 }
 
-export function runtimePlan(packages: Package[], gpu: Hardware | undefined, selected: Selection) {
+export function runtimePlan(packages: Package[], gpu: Hardware | undefined, selected: Selection, agility = true) {
+  if (!agility) packages = packages.filter(pkg => pkg.id !== 'agility')
   const target = vendor(gpu)
   // GTX cards have no DLSS: FSR there, as on other vendors
-  const rtx = target === 'nvidia' && !gpu?.noMeshShaders && !/\bGTX 16/i.test(gpu?.gpu ?? '')
+  // GTX 10 and older (no mesh shaders, the GTX 10 profile) and GTX 16 have no DLSS
+  const noMesh = /\b(GTX 10|GT 10|GTX 9)|TITAN (X|V)|Quadro (P|M)/i.test(gpu?.gpu ?? '')
+  const rtx = target === 'nvidia' && !noMesh && !/\bGTX 16/i.test(gpu?.gpu ?? '')
   const automatic = rtx ? 'dlss' : 'fsr'
   const provider = (value: string) =>
     value === 'default' || (!rtx && value === 'dlss') ? automatic : value
   const up = provider(selected.upscaler)
   const fg = provider(selected.generator)
-  const wanted = new Set(['agility', 'sdl'])
+  const wanted = new Set(agility ? ['agility', 'sdl'] : ['sdl'])
   if (up !== 'off') wanted.add(up)
   if (up === 'dlss') {
     if (selected.rr === 'on') wanted.add('dlss-rr')
