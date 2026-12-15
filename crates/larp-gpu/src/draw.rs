@@ -5634,10 +5634,7 @@ impl State {
                 + stage.promoted_table_srvs.len()
                 + usize::from(stage.promoted_bundle.is_some())
                 + stage.promoted_cbvs.len();
-            // GTX 10 build: a stand-in's program (`crate::ambient`) never takes the cache: its hit
-            // skips `promoted_table_view_slot`, where the stand-in's places are found (city reflections).
             let stage_cache_eligible = promoted_cache_on
-                && stage.shader.ambient.is_none()
                 && promoted_read_only
                 && promoted_total_args > 0
                 && promoted_total_args <= PROMOTED_STAGE_MAX_ARGS
@@ -7123,6 +7120,36 @@ impl State {
         if role == Role::Miss && (image.is_none() || depth.is_none()) {
             let bound = image.is_some_and(|(of, image)| without_depth(&of, image));
             crate::ambient::note_miss(if bound { MissNote::Bound } else { MissNote::NotReady });
+            // GTX 10 test: why a reflections dispatch finds no image or depth (city), 1 in 200.
+            static WHY: AtomicU64 = AtomicU64::new(0);
+            if !bound && WHY.fetch_add(1, Ordering::Relaxed) % 200 == 0 {
+                let place = |(slot, offset): (u8, u32)| {
+                    let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
+                        return "no table root".to_owned();
+                    };
+                    let handle = table + u64::from(offset) * 4;
+                    let Some(heap) = self.heap_of(handle) else { return "no heap".to_owned() };
+                    let (index, count) = (heap.index(handle), heap.host().map(|h| h.count()));
+                    let mirrored = heap.host().zip(index).and_then(|(h, i)| (i < h.count()).then(|| h.mirror(i, handle, true).is_some()));
+                    let at = table.wrapping_add(u64::from(offset / 8) * 32);
+                    let promoted = self.stand_in_promoted.iter().any(|&(from, _)| from != 0 && from == at);
+                    let built = self.table_slots[1].get(usize::from(slot)).map(|s| (s.table == table, matches!(s.described, Described::Transient(_)), s.built.made));
+                    format!("index={index:?} host_count={count:?} mirrored={mirrored:?} promoted={promoted} built(same,transient,made)={built:?} stencil={}", stencil_at((slot, offset)))
+                };
+                let desc = |e: &Option<(D3D12_RESOURCE_DESC, D3D12_GPU_DESCRIPTOR_HANDLE)>| {
+                    e.as_ref().map(|(d, _)| format!("{}x{} f{} dim{}", d.Width, d.Height, d.Format.0, d.Dimension.0))
+                };
+                tracing::warn!(
+                    program = %p.name,
+                    image = ?desc(&image),
+                    depth = ?desc(&depth),
+                    depth_entry = ?desc(&entry(ResourceType::Srv, MISS_DEPTH)),
+                    light_place = %place(MISS_LIGHT),
+                    depth_place = %place(MISS_DEPTH),
+                    stand_in = ?self.stand_in_promoted,
+                    "GTX 10 test: reflections stand-in skipped"
+                );
+            }
             if !bound {
                 // Once per program (16 at most): what its tables hold.
                 static SEEN: std::sync::Mutex<Vec<std::sync::Arc<str>>> = std::sync::Mutex::new(Vec::new());
