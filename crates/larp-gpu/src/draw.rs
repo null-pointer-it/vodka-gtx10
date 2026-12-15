@@ -6928,6 +6928,15 @@ impl State {
             let heap = self.heap_of(handle).filter(|h| !h.samplers())?;
             let host = heap.host()?;
             let index = heap.index(handle)?;
+            // GTX 10 build: first the slot the promoted bindings gave this place at this
+            // dispatch, what the program reads; a persistent table's mirror can hold another
+            // view there (the city's reflections depth: mirrored, yet no texture).
+            let at = table.wrapping_add(u64::from(offset / 8) * 32);
+            if let Some(&(_, index)) = self.stand_in_promoted.iter().find(|&&(from, _)| from != 0 && from == at)
+                && let Some(view) = crate::descriptor::view(at)
+            {
+                return Some((view, index, host));
+            }
             if index < host.count()
                 && let Some(view) = host.mirror(index, handle, true)
             {
@@ -6936,13 +6945,6 @@ impl State {
             // Past the host heap's end (NVIDIA cap) or not mirrored: the host
             // slot the stage's list for this table holds at the entry, built
             // at this bind ([`State::stand`]), with the title's record view.
-            // GTX 10 build: the slot the promoted bindings gave this place at this dispatch.
-            let at = table.wrapping_add(u64::from(offset / 8) * 32);
-            if let Some(&(_, index)) = self.stand_in_promoted.iter().find(|&&(from, _)| from != 0 && from == at)
-                && let Some(view) = crate::descriptor::view(at)
-            {
-                return Some((view, index, host));
-            }
             let s = self.table_slots[1].get(usize::from(slot)).filter(|s| s.table == table)?;
             let built: &Built = match s.described {
                 Described::Transient(_) => &s.built,
