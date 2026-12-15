@@ -498,7 +498,7 @@ export const postfxFields: string[] = [
 ]
 
 /** World detail & population: lower to cut CPU load in the city (applied live). */
-export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density']
+export const worldFields: string[] = ['texture_detail', 'draw_scale', 'crowd_density', 'traffic_density', 'foliage']
 
 /** Dedicated Upscaling & Frame Gen tab fields. */
 export const upscalingTabFields: string[] = [
@@ -573,6 +573,7 @@ export const friendlyDescriptions: Record<string, string> = {
   draw_scale: 'Lower this to show fewer distant objects and improve FPS.',
   crowd_density: 'Fewer pedestrians can improve FPS in busy areas.',
   traffic_density: 'Fewer vehicles can improve FPS in busy areas.',
+  foliage: 'GTX 10: tree leaves, plants and ground cover. Costs about 3 FPS on a GTX 1080 Ti. Applies at the next game start.',
   panel_scale: 'Size of the F9 performance overlay. Smaller covers less of the HUD.',
   gamma: '',
   scaling_mode: 'Sets the render resolution when upscaling is off.',

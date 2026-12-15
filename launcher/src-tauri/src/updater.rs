@@ -429,10 +429,13 @@ fn download_verified_zip(
         0,
         info.asset_size,
     );
-    let mut response = client
-        .get(asset_url)
-        .send()
-        .with_context(|| format!("Downloading {asset_name}"))?;
+    let sent = client.get(asset_url).send();
+    let mut response = if asset_name == ASSET_NAME {
+        sent.context("Downloading vodka-win64.zip")?
+    } else {
+        // the GTX 10 builds' zip (vodka-gtx10-<tag>.zip)
+        sent.with_context(|| format!("Downloading {asset_name}"))?
+    };
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",

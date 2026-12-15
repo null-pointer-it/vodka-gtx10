@@ -1305,6 +1305,9 @@ export default {
   "Sun shadow quality": "Qualité des ombres du soleil",
   "Support VODKA": "Soutenir VODKA",
   "Support VODKA on Ko-fi": "Soutenir VODKA sur Ko-fi",
+  "Support GTX 10 build": "Soutenir la version GTX 10",
+  "Support the GTX 10 build on Ko-fi": "Soutenir la version GTX 10 sur Ko-fi",
+  "Ko-fi · null-pointer-it": "Ko-fi · null-pointer-it",
   "Surface": "Surface",
   "Surface Hover": "Surface (survol)",
   "Swap Camera Shoulder": "Changer d’épaule de la caméra",
@@ -1595,5 +1598,10 @@ export default {
   "You're up to date": "Vous avez la dernière version",
   "Your settings, saves and shader cache are kept.": "Vos paramètres, vos sauvegardes et le cache de shaders seront conservés.",
   "{0} {1} + {0} FG 2×": "{0} {1} + génération d’images {0} 2×",
-  "{0} · {1} video memory": "{0} · {1} de mémoire vidéo"
+  "{0} · {1} video memory": "{0} · {1} de mémoire vidéo",
+  "Mvfg": "MVFG",
+  "GTX 10: tree leaves, plants and ground cover. Costs about 3 FPS on a GTX 1080 Ti. Applies at the next game start.": "GTX 10: tree leaves, plants and ground cover. Costs about 3 FPS on a GTX 1080 Ti. Applies at the next game start.",
+  "No mesh shaders on this card: vodka.exe applies the GTX 10 profile (mesh shader emulation, no ray tracing, 32-bit shader math, 6 compile threads, the indirect light stand-in). The log says GTX 10 profile: on.": "No mesh shaders on this card: vodka.exe applies the GTX 10 profile (mesh shader emulation, no ray tracing, 32-bit shader math, 6 compile threads, the indirect light stand-in). The log says GTX 10 profile: on.",
+  "GTX 10 profile": "GTX 10 profile",
+  "Tree leaves and heat haze": "Tree leaves and heat haze",
 } satisfies Record<string, string>

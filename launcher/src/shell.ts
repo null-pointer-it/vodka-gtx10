@@ -701,6 +701,10 @@ function mountShell(): void {
                 <span class="rail-link-icon">${icons.kofi}</span>
                 <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
               </button>
+              <button type="button" class="rail-link kofi gtx10" data-action="open-link" data-link="kofi-gtx10" title="${tx('Support the GTX 10 build on Ko-fi')}">
+                <span class="rail-link-icon">${icons.kofi}</span>
+                <span class="rail-link-text"><strong>${tx('Support GTX 10 build')}</strong><small>${tx('Ko-fi · null-pointer-it')}</small></span>
+              </button>
             </div>
             ${updateMenu()}
           </div>

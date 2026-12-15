@@ -153,7 +153,13 @@ function renderFactsBarInner(): string {
     <button type="button" class="fact-item clickable" id="fact-${id}" ${action}>
       <span class="dot ${dot}"></span><span>${esc(label)}</span>
     </button>`
+  // GTX 10 build: same card list as runtimePlan.ts and hardware.rs (lacks_mesh_shaders).
+  const gtx10 = /\b(GTX 10|GT 10|GTX 9)|TITAN (X|V)|Quadro (P|M)/i.test(state.hardware?.gpu ?? '')
   return [
+    gtx10 ? `
+    <span class="fact-item" title="${esc(t('No mesh shaders on this card: vodka.exe applies the GTX 10 profile (mesh shader emulation, no ray tracing, 32-bit shader math, 6 compile threads, the indirect light stand-in). The log says GTX 10 profile: on.'))}">
+      <span class="dot ok"></span><span>${esc(t('GTX 10 profile'))}</span>
+    </span>` : '',
     fact('game', gameProblem ? 'warn' : 'ok', t('Game folder'), `data-jump-settings="game" data-focus-path="gameDir" title="${esc(state.config.paths.gameDir)}"`),
     fact('runtimes', !checked ? 'hollow' : pending.length ? 'warn' : 'ok',
       !checked ? t('Runtimes') : pending.length ? t('Runtimes · {0} pending', pending.length) : t('Runtimes verified'),

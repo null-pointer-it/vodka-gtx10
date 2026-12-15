@@ -1286,6 +1286,9 @@ export default {
   "Sun shadow quality": "태양광 그림자 품질",
   "Support VODKA": "VODKA 후원",
   "Support VODKA on Ko-fi": "Ko-fi에서 VODKA 후원하기",
+  "Support GTX 10 build": "GTX 10 빌드 후원",
+  "Support the GTX 10 build on Ko-fi": "Ko-fi에서 GTX 10 빌드 후원하기",
+  "Ko-fi · null-pointer-it": "Ko-fi · null-pointer-it",
   "Surface": "표면",
   "Surface Hover": "표면 호버",
   "Swap Camera Shoulder": "카메라 어깨 전환",
@@ -1569,5 +1572,10 @@ export default {
   "You're up to date": "최신 버전입니다",
   "Your settings, saves and shader cache are kept.": "설정, 저장 데이터, 셰이더 캐시는 유지됩니다.",
   "{0} {1} + {0} FG 2×": "{0} {1} + {0} 2× 프레임 생성",
-  "{0} · {1} video memory": "{0} · 비디오 메모리 {1}"
+  "{0} · {1} video memory": "{0} · 비디오 메모리 {1}",
+  "Mvfg": "MVFG",
+  "GTX 10: tree leaves, plants and ground cover. Costs about 3 FPS on a GTX 1080 Ti. Applies at the next game start.": "GTX 10: tree leaves, plants and ground cover. Costs about 3 FPS on a GTX 1080 Ti. Applies at the next game start.",
+  "No mesh shaders on this card: vodka.exe applies the GTX 10 profile (mesh shader emulation, no ray tracing, 32-bit shader math, 6 compile threads, the indirect light stand-in). The log says GTX 10 profile: on.": "No mesh shaders on this card: vodka.exe applies the GTX 10 profile (mesh shader emulation, no ray tracing, 32-bit shader math, 6 compile threads, the indirect light stand-in). The log says GTX 10 profile: on.",
+  "GTX 10 profile": "GTX 10 profile",
+  "Tree leaves and heat haze": "Tree leaves and heat haze",
 } satisfies Record<string, string>

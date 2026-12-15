@@ -133,6 +133,8 @@ function showCheckResult(text: string, error = false, pending = false): void {
   if (!pending && !el('update-menu')?.matches(':popover-open')) setNotice(text, error)
 }
 
+let upstreamNoteShown = false
+
 async function checkForUpdates(manual: boolean): Promise<void> {
   if (state.boot?.platform?.updateMode === 'manual') return
   if (state.updateChecking || state.updateInstalling || (!manual && state.updateInfo)) return
@@ -145,7 +147,12 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (!state.dismissedVersion) {
       try { state.dismissedVersion = localStorage.getItem(laterKey) ?? '' } catch { /* session only */ }
     }
-    if (manual) showCheckResult(info.updateAvailable
+    // GTX 10 build: skuza has a newer VODKA that isn't ported yet (said once per session, and on
+    // every check by hand)
+    if (!info.updateAvailable && info.upstreamNote && (manual || !upstreamNoteShown)) {
+      upstreamNoteShown = true
+      showCheckResult(info.upstreamNote)
+    } else if (manual) showCheckResult(info.updateAvailable
       ? t('VODKA {0} is available', info.latestVersion)
       : t("You're up to date"))
   } catch (error) {
