@@ -5634,7 +5634,10 @@ impl State {
                 + stage.promoted_table_srvs.len()
                 + usize::from(stage.promoted_bundle.is_some())
                 + stage.promoted_cbvs.len();
+            // GTX 10 build: a stand-in's program (`crate::ambient`) never takes the cache: its hit
+            // skips `promoted_table_view_slot`, where the stand-in's places are found (city reflections).
             let stage_cache_eligible = promoted_cache_on
+                && stage.shader.ambient.is_none()
                 && promoted_read_only
                 && promoted_total_args > 0
                 && promoted_total_args <= PROMOTED_STAGE_MAX_ARGS
@@ -6909,17 +6912,15 @@ impl State {
             return false;
         };
         // Which surfaces the miss program's rays are of (its first root
-        // constant): water's reflections are left as they are (the depth
-        // here is of what lies under it); the alpha layer unless
-        // LARP_AMBIENT_SPECULAR_ALPHA=0 (Hydra).
+        // constant): water's reflections get no estimate along the reflected
+        // direction (the depth here is of what lies under it); the alpha
+        // layer unless LARP_AMBIENT_SPECULAR_ALPHA=0 (Hydra). GTX 10 build:
+        // water takes the light around instead (`ambient::without_depth`),
+        // not the sky's, which no ray here can see past (white puddles).
         let layer = if role == Role::Miss { self.miss_layer(p) } else { 0 };
-        if role == Role::Miss
+        let water = role == Role::Miss
             && !(layer == crate::ambient::MISS_OPAQUE
-                || (crate::ambient::specular_alpha() && layer == crate::ambient::MISS_ALPHA))
-        {
-            crate::ambient::note_miss(MissNote::Water);
-            return false;
-        }
+                || (crate::ambient::specular_alpha() && layer == crate::ambient::MISS_ALPHA));
         // The host slot of a title table entry the program reads (made from
         // the title's record), with its resource's description.
         let at_slot = |slot: u8, offset: u32| -> Option<(View, u32, &'static crate::descriptor::host::HostHeap)> {
@@ -7040,6 +7041,20 @@ impl State {
             }),
             _ => entry(ResourceType::Uav, at),
         };
+        if water {
+            crate::ambient::note_miss(MissNote::Water);
+            return image.is_some_and(|(of, image)| {
+                of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                    && of.Format.0 == 26
+                    && crate::ambient::without_depth_for_water(list, &Views {
+                        image,
+                        depth: image,
+                        size: [of.Width as u32, of.Height],
+                        slices: 1,
+                        depth_size: [of.Width as u32, of.Height],
+                    })
+            });
+        }
         // A 32-bit depth of twice the rays' image each way: the picture's.
         let picture_depth = |d: &D3D12_RESOURCE_DESC, of: &D3D12_RESOURCE_DESC| {
             use windows::Win32::Graphics::Dxgi::Common::{
