@@ -8963,7 +8963,7 @@ impl State {
         steady_out: &mut bool,
     ) -> Option<(u32, u32)> {
         let found = self.promoted_table_view_slot_inner(
-            list, host, heap, heap_key, staged_here, compute, table_slot, entry, encoded_shape, kind,
+            list, host, heap, heap_key, staged_here, compute, table_slot, entry, encoded_shape, kind, steady_out,
         );
         let uav = kind == ResourceType::Uav;
         let place = |(slot, offset): (u8, u32)| (table_slot, entry) == (slot, offset / 8);
@@ -9001,6 +9001,7 @@ impl State {
         entry: u32,
         encoded_shape: u8,
         kind: ResourceType,
+        steady_out: &mut bool,
     ) -> Option<(u32, u32)> {
         use crate::descriptor::{DecodedRecord, stage};
         let uav = kind == ResourceType::Uav;
