@@ -1438,11 +1438,22 @@ pub(crate) fn note_miss(note: MissNote) {
 /// Replaces the list's compute root signature and pipeline; false if it
 /// recorded nothing (the switch is off, or no frame's light was kept yet).
 pub(crate) fn without_depth(list: &HostList, views: &Views) -> bool {
+    bound_asked() && light_around(list, views)
+}
+
+/// [`without_depth`] for the water layer's rays, without its switch (GTX 10
+/// build): their depth is of what lies under the water, so no reflected
+/// direction can be had, and the sky's light they keep otherwise is white.
+pub(crate) fn without_depth_for_water(list: &HostList, views: &Views) -> bool {
+    light_around(list, views)
+}
+
+fn light_around(list: &HostList, views: &Views) -> bool {
     use std::sync::atomic::Ordering;
     let Some(Specular { share, sky }) = specular() else {
         return false;
     };
-    if !bound_asked() || !KEPT.load(Ordering::Relaxed) {
+    if !KEPT.load(Ordering::Relaxed) {
         return false;
     }
     let Some(pass) = pass() else {
