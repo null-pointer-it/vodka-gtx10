@@ -96,28 +96,6 @@ pub(crate) fn pascal_left_out(hash: &str) -> bool {
     PASCAL_HANGS.iter().any(|h| h.eq_ignore_ascii_case(hash)) && patch()
 }
 
-/// GTX 10 build: logs, once per pipeline and shape, an indirect mesh execution: its
-/// pipeline, records (`max`), whether a count buffer limits them, and the patch's corner
-/// vertices (0: no corner way). More than 64 records or a count buffer: the patch drops it
-/// unless it is drawn the corner way.
-pub(crate) fn note_indirect(name: &str, max: u32, count: bool, corner: u32) {
-    static SEEN: std::sync::Mutex<Vec<(String, u32, bool, u32)>> = std::sync::Mutex::new(Vec::new());
-    let key = (name.to_owned(), max.min(65), count, corner);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if seen.len() >= 2000 || seen.contains(&key) {
-        return;
-    }
-    seen.push(key);
-    let way = if max == 1 && !count && corner != 0 {
-        "corner"
-    } else if max <= 64 && !count {
-        "three-step"
-    } else {
-        "dropped by the patch"
-    };
-    tracing::info!(pipeline = %name, records = max, count, corner, way, "indirect mesh execution");
-}
-
 /// GTX 10 build: the most root DWORDs a mesh pipeline's root signature may take for the patch
 /// to add its three-step emulation parameters (a UAV, two SRVs and 3 constants: 9 DWORDs of 64).
 pub(crate) const MESHEMU_ROOT_DWORDS: u32 = 55;
@@ -144,56 +122,6 @@ pub(crate) fn note_still_full(name: &str, root_dwords: u32) {
     }
     seen.push(name.to_owned());
     tracing::warn!(pipeline = %name, root_dwords, max = MESHEMU_ROOT_DWORDS, "mesh pipeline without a corner conversion: root signature still too full for the mesh shader patch, its draws are dropped");
-}
-
-/// GTX 10 build, test: the foliage mesh shaders (tree leaves, plants and ground cover, and
-/// `ff2afa5e9a460ff0`), drawn the patch's three-step way with `LARP_FOLIAGE_THREESTEP=1`.
-/// Corners run each vertex's mesh shader code about six times; the three-step way once.
-const FOLIAGE_THREESTEP: [&str; 3] = ["89a622617919c92a", "adc5c689b0552cc2", "ff2afa5e9a460ff0"];
-
-/// The patch's name for a shader: the DXIL container's digest (bytes 4 to 19) in hex, as its
-/// `ShaderId` writes it.
-fn patch_id(code: &[u8]) -> String {
-    match code.get(4..20) {
-        Some(digest) => digest.iter().map(|b| format!("{b:02x}")).collect(),
-        None => "none".to_owned(),
-    }
-}
-
-/// Before a mesh pipeline of `mesh` (its logged hash) is made, for the
-/// [`FOLIAGE_THREESTEP`] shaders: with `LARP_FOLIAGE_THREESTEP=1` the patch is told to draw
-/// the pair the three-step way (`cache\<ms>_<ps>.cv11.no`, its corner conversion kept as
-/// `.cv11.dxil.gtx10-off`); without it, a pair marked so by an earlier run is put back to
-/// corners. The pipeline is then too full for the patch's parameters, and is made again
-/// without promoted bindings (`pipeline::host`).
-pub(crate) fn foliage_threestep(mesh: &str, ms: &[u8], ps: &[u8]) {
-    if !FOLIAGE_THREESTEP.iter().any(|h| h.eq_ignore_ascii_case(mesh)) || !patch() {
-        return;
-    }
-    let Some(cache) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("meshemu").join("cache")))
-    else {
-        return;
-    };
-    let pair = cache.join(format!("{}_{}", patch_id(ms), patch_id(ps)));
-    let no = pair.with_extension("cv11.no");
-    let made = pair.with_extension("cv11.dxil");
-    let kept = pair.with_extension("cv11.dxil.gtx10-off");
-    let on = std::env::var_os("LARP_FOLIAGE_THREESTEP").is_some_and(|v| v == "1");
-    if on {
-        if made.is_file() {
-            let _ = std::fs::rename(&made, &kept);
-        }
-        if !no.is_file() {
-            let _ = std::fs::write(&no, b"");
-        }
-        tracing::info!(mesh, pair = %pair.display(), "foliage test: drawn the three-step way (LARP_FOLIAGE_THREESTEP=1)");
-    } else if kept.is_file() {
-        let _ = std::fs::remove_file(&no);
-        if !made.is_file() {
-            let _ = std::fs::rename(&kept, &made);
-        }
-        tracing::info!(mesh, pair = %pair.display(), "foliage test: back to corners");
-    }
 }
 
 type Ask = unsafe extern "C" fn(*mut std::ffi::c_void) -> u32;
