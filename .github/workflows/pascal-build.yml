@@ -71,6 +71,8 @@ jobs:
           Copy-Item target\release\vodka.exe out
           Copy-Item launcher\src-tauri\target\release\larp-launcher.exe out\vodka-launcher.exe
           if (Test-Path target\shader-replace) { Copy-Item target\shader-replace out -Recurse }
+          $retired = [regex]::Matches(((Get-Content -Raw crates\larp-gpu\src\retired_shaders.rs) -replace '(?m)//.*$',''), '"([0-9a-f]{16}\.\w+)"') | % { $_.Groups[1].Value }
+          if (Test-Path out\shader-replace) { Get-ChildItem out\shader-replace | ? { $retired -contains ($_.Name -replace '\.[^.]+$','') } | Remove-Item }
 
       - uses: actions/upload-artifact@v4
         with:
