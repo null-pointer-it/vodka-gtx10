@@ -775,11 +775,12 @@ pub(crate) struct State {
     /// invalidated in O(1) on any epoch, write, texture-readiness, heap, or reset change.
     promoted_stage_cache: PromotedStageCache,
     /// GTX 10 build: the host slots the promoted bindings of the last dispatch gave the
-    /// indirect light stand-in's two places (`crate::ambient::LIGHT`, `DEPTH`), each with
-    /// the title's descriptor address it was made from (`[light, depth]`, 0: none). A
+    /// indirect light stand-in's and the reflections stand-in's places (`crate::ambient::LIGHT`,
+    /// `DEPTH`, `MISS_LIGHT`, `MISS_DEPTH`, `RADIANCE`, `AIR`), each with the title's descriptor
+    /// address it was made from (in that order, 0: none). A
     /// replacement with promoted bindings (VODKA 0.7.2's temporal GI) leaves the title's
     /// tables unbuilt, where the stand-in otherwise finds them.
-    stand_in_promoted: [(u64, u32); 2],
+    stand_in_promoted: [(u64, u32); 6],
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
@@ -4310,7 +4311,7 @@ impl State {
         *bundle_slots = SingleSlots::default();
         bundle_scratch.clear();
         promoted_stage_cache.invalidate();
-        *stand_in_promoted = [(0, 0); 2];
+        *stand_in_promoted = [(0, 0); 6];
         *corner = None;
     }
 
@@ -6962,7 +6963,12 @@ impl State {
         // GTX 10 build: the role's fixed places are taken whether or not the program
         // names them; a replacement with promoted bindings (VODKA 0.7.2's temporal GI,
         // `34fb51b8a0312e82`) reaches them through `space2` and not through its tables.
-        let fixed_at: &[(u8, u32)] = if role == Role::Resolve { &[LIGHT, DEPTH] } else { &[] };
+        let fixed_at: &[(u8, u32)] = match role {
+            Role::Resolve => &[LIGHT, DEPTH],
+            Role::Miss => &[MISS_LIGHT, MISS_DEPTH],
+            Role::Radiance => &[RADIANCE],
+            Role::Air => &[AIR],
+        };
         let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
             if !fixed_at.contains(&(slot, offset)) {
                 t.used.iter().find(|u| {
@@ -8946,7 +8952,7 @@ impl State {
     /// byte bias of a raw buffer view: `(slot, bias)`.
     #[allow(clippy::too_many_arguments)]
     /// [`Self::promoted_table_view_slot_inner`], keeping the slots it gives the indirect
-    /// light stand-in's two places ([`Self::stand_in_promoted`]), GTX 10 build.
+    /// light, reflections, radiance and air stand-ins' places ([`Self::stand_in_promoted`]), GTX 10 build.
     #[allow(clippy::too_many_arguments)]
     fn promoted_table_view_slot(
         &mut self,
@@ -8971,6 +8977,14 @@ impl State {
             Some(0)
         } else if !uav && place(crate::ambient::DEPTH) {
             Some(1)
+        } else if uav && place(crate::ambient::MISS_LIGHT) {
+            Some(2)
+        } else if !uav && place(crate::ambient::MISS_DEPTH) {
+            Some(3)
+        } else if uav && place(crate::ambient::RADIANCE) {
+            Some(4)
+        } else if uav && place(crate::ambient::AIR) {
+            Some(5)
         } else {
             None
         };
