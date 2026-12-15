@@ -12,6 +12,9 @@ assets or saves.
 
 ## How it runs (GTX 1080 Ti, Ryzen with 12 threads, 1080p output)
 
+VODKA 0.7.5 GTX 10 build, 1440p output, foliage off: **+37 % fps** with FSR balanced and **+30 %** with ultra
+quality over 0.7.3-gtx10.1 (the command-list cache back at its size before 0.7.2).
+
 Measured from the logs, in the world, frame generation off unless noted:
 
 | Render size (F10 > Picture > Upscaler mode) | VODKA GTX 10 | LarpCity + GTX10 pack |
@@ -65,6 +68,8 @@ with the game closed (rename the existing folder first, as a backup).
   (keys in `REGLAGES.md`, in French): without it interiors are black.
 - NaN scrub and card choice (from AMRIATO), far shadow cascades without mesh objects (from darner-nomesh-patch),
   render scales 0.45 and 0.4, the 32-bit shader math Pascal needs (VODKA's 16-bit translations off).
+- **Stand-ins under promoted bindings** (VODKA 0.7.2+): the indirect light and the reflections find their textures
+  again; water reflects the light around it instead of a white sky.
 - **The GTX 10 profile, built into `vodka.exe`**: on a card without mesh shaders (GTX 10, GTX 9, TITAN X/Xp/V,
   Quadro P/M) it turns off what the card can't do (ray tracing, 16-bit shader math, DLSS and Streamline) even when the
   launcher asks for it, and sets the pack's defaults where nothing else did (6 compile threads, the skipped and
@@ -87,8 +92,8 @@ Details of the port: what came from the pack and what was adapted to VODKA's cod
 - **VODKA's warm manifest is off** (`LARP_WARM_MANIFEST=0` in the GTX 10 profile): with it, the mesh shader patch gets
   empty mesh pipelines and models are black or missing. It only shortens the start (by about 10 s here).
 - If textures look missing right after loading a save, give them a few seconds to stream in.
-- Tree and palm leaves are off by default: F10 → Tree leaves and heat haze (see above).
-- Glossy floors by day and wrong indoor daylight: reflections without ray tracing.
+- Tree and palm leaves are off by default: launcher Settings → World detail (applies at the next start).
+- Car paint can still flicker in the city; indoor daylight can be wrong (reflections without ray tracing).
 - Water shows blocks now and then.
 - 5 compute shaders do not translate and are skipped; no visible effect noticed so far.
 - Tested on one GTX 1080 Ti only. Other GTX 10 cards (6-8 GB) may need the 0.4 or 0.45 render scale.
