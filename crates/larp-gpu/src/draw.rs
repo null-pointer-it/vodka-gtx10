@@ -775,13 +775,11 @@ pub(crate) struct State {
     /// invalidated in O(1) on any epoch, write, texture-readiness, heap, or reset change.
     promoted_stage_cache: PromotedStageCache,
     /// GTX 10 build: the host slots the promoted bindings of the last dispatch gave the
-    /// indirect light stand-in's and the reflections stand-in's places (`crate::ambient::LIGHT`,
-    /// `DEPTH`, `MISS_LIGHT`, `MISS_DEPTH`, `RADIANCE`), each with the title's descriptor
-    /// address it was made from (in that order, 0: none). Radiance keeps the frame's light the
-    /// reflections wait for; air is left as it was (given its place it darkened the picture). A
+    /// indirect light stand-in's two places (`crate::ambient::LIGHT`, `DEPTH`), each with
+    /// the title's descriptor address it was made from (`[light, depth]`, 0: none). A
     /// replacement with promoted bindings (VODKA 0.7.2's temporal GI) leaves the title's
     /// tables unbuilt, where the stand-in otherwise finds them.
-    stand_in_promoted: [(u64, u32); 5],
+    stand_in_promoted: [(u64, u32); 2],
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
@@ -4312,7 +4310,7 @@ impl State {
         *bundle_slots = SingleSlots::default();
         bundle_scratch.clear();
         promoted_stage_cache.invalidate();
-        *stand_in_promoted = [(0, 0); 5];
+        *stand_in_promoted = [(0, 0); 2];
         *corner = None;
     }
 
@@ -6909,15 +6907,17 @@ impl State {
             return false;
         };
         // Which surfaces the miss program's rays are of (its first root
-        // constant): water's reflections get no estimate along the reflected
-        // direction (the depth here is of what lies under it); the alpha
-        // layer unless LARP_AMBIENT_SPECULAR_ALPHA=0 (Hydra). GTX 10 build:
-        // water takes the light around instead (`ambient::without_depth`),
-        // not the sky's, which no ray here can see past (white puddles).
+        // constant): water's reflections are left as they are (the depth
+        // here is of what lies under it); the alpha layer unless
+        // LARP_AMBIENT_SPECULAR_ALPHA=0 (Hydra).
         let layer = if role == Role::Miss { self.miss_layer(p) } else { 0 };
-        let water = role == Role::Miss
+        if role == Role::Miss
             && !(layer == crate::ambient::MISS_OPAQUE
-                || (crate::ambient::specular_alpha() && layer == crate::ambient::MISS_ALPHA));
+                || (crate::ambient::specular_alpha() && layer == crate::ambient::MISS_ALPHA))
+        {
+            crate::ambient::note_miss(MissNote::Water);
+            return false;
+        }
         // The host slot of a title table entry the program reads (made from
         // the title's record), with its resource's description.
         let at_slot = |slot: u8, offset: u32| -> Option<(View, u32, &'static crate::descriptor::host::HostHeap)> {
@@ -6928,15 +6928,6 @@ impl State {
             let heap = self.heap_of(handle).filter(|h| !h.samplers())?;
             let host = heap.host()?;
             let index = heap.index(handle)?;
-            // GTX 10 build: first the slot the promoted bindings gave this place at this
-            // dispatch, what the program reads; a persistent table's mirror can hold another
-            // view there (the city's reflections depth: mirrored, yet no texture).
-            let at = table.wrapping_add(u64::from(offset / 8) * 32);
-            if let Some(&(_, index)) = self.stand_in_promoted.iter().find(|&&(from, _)| from != 0 && from == at)
-                && let Some(view) = crate::descriptor::view(at)
-            {
-                return Some((view, index, host));
-            }
             if index < host.count()
                 && let Some(view) = host.mirror(index, handle, true)
             {
@@ -6945,6 +6936,13 @@ impl State {
             // Past the host heap's end (NVIDIA cap) or not mirrored: the host
             // slot the stage's list for this table holds at the entry, built
             // at this bind ([`State::stand`]), with the title's record view.
+            // GTX 10 build: the slot the promoted bindings gave this place at this dispatch.
+            let at = table.wrapping_add(u64::from(offset / 8) * 32);
+            if let Some(&(_, index)) = self.stand_in_promoted.iter().find(|&&(from, _)| from != 0 && from == at)
+                && let Some(view) = crate::descriptor::view(at)
+            {
+                return Some((view, index, host));
+            }
             let s = self.table_slots[1].get(usize::from(slot)).filter(|s| s.table == table)?;
             let built: &Built = match s.described {
                 Described::Transient(_) => &s.built,
@@ -6964,12 +6962,7 @@ impl State {
         // GTX 10 build: the role's fixed places are taken whether or not the program
         // names them; a replacement with promoted bindings (VODKA 0.7.2's temporal GI,
         // `34fb51b8a0312e82`) reaches them through `space2` and not through its tables.
-        let fixed_at: &[(u8, u32)] = match role {
-            Role::Resolve => &[LIGHT, DEPTH],
-            Role::Miss => &[MISS_LIGHT, MISS_DEPTH],
-            Role::Radiance => &[RADIANCE],
-            _ => &[],
-        };
+        let fixed_at: &[(u8, u32)] = if role == Role::Resolve { &[LIGHT, DEPTH] } else { &[] };
         let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
             if !fixed_at.contains(&(slot, offset)) {
                 t.used.iter().find(|u| {
@@ -7040,20 +7033,6 @@ impl State {
             }),
             _ => entry(ResourceType::Uav, at),
         };
-        if water {
-            crate::ambient::note_miss(MissNote::Water);
-            return image.is_some_and(|(of, image)| {
-                of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
-                    && of.Format.0 == 26
-                    && crate::ambient::without_depth_for_water(list, &Views {
-                        image,
-                        depth: image,
-                        size: [of.Width as u32, of.Height],
-                        slices: 1,
-                        depth_size: [of.Width as u32, of.Height],
-                    })
-            });
-        }
         // A 32-bit depth of twice the rays' image each way: the picture's.
         let picture_depth = |d: &D3D12_RESOURCE_DESC, of: &D3D12_RESOURCE_DESC| {
             use windows::Win32::Graphics::Dxgi::Common::{
@@ -7122,36 +7101,6 @@ impl State {
         if role == Role::Miss && (image.is_none() || depth.is_none()) {
             let bound = image.is_some_and(|(of, image)| without_depth(&of, image));
             crate::ambient::note_miss(if bound { MissNote::Bound } else { MissNote::NotReady });
-            // GTX 10 test: why a reflections dispatch finds no image or depth (city), 1 in 200.
-            static WHY: AtomicU64 = AtomicU64::new(0);
-            if !bound && WHY.fetch_add(1, Ordering::Relaxed) % 200 == 0 {
-                let place = |(slot, offset): (u8, u32)| {
-                    let Some(&Root::Table(table)) = self.roots_ref(true).get(usize::from(slot)) else {
-                        return "no table root".to_owned();
-                    };
-                    let handle = table + u64::from(offset) * 4;
-                    let Some(heap) = self.heap_of(handle) else { return "no heap".to_owned() };
-                    let (index, count) = (heap.index(handle), heap.host().map(|h| h.count()));
-                    let mirrored = heap.host().zip(index).and_then(|(h, i)| (i < h.count()).then(|| h.mirror(i, handle, true).is_some()));
-                    let at = table.wrapping_add(u64::from(offset / 8) * 32);
-                    let promoted = self.stand_in_promoted.iter().any(|&(from, _)| from != 0 && from == at);
-                    let built = self.table_slots[1].get(usize::from(slot)).map(|s| (s.table == table, matches!(s.described, Described::Transient(_)), s.built.made));
-                    format!("index={index:?} host_count={count:?} mirrored={mirrored:?} promoted={promoted} built(same,transient,made)={built:?} stencil={}", stencil_at((slot, offset)))
-                };
-                let desc = |e: &Option<(D3D12_RESOURCE_DESC, D3D12_GPU_DESCRIPTOR_HANDLE)>| {
-                    e.as_ref().map(|(d, _)| format!("{}x{} f{} dim{}", d.Width, d.Height, d.Format.0, d.Dimension.0))
-                };
-                tracing::warn!(
-                    program = %p.name,
-                    image = ?desc(&image),
-                    depth = ?desc(&depth),
-                    depth_entry = ?desc(&entry(ResourceType::Srv, MISS_DEPTH)),
-                    light_place = %place(MISS_LIGHT),
-                    depth_place = %place(MISS_DEPTH),
-                    stand_in = ?self.stand_in_promoted,
-                    "GTX 10 test: reflections stand-in skipped"
-                );
-            }
             if !bound {
                 // Once per program (16 at most): what its tables hold.
                 static SEEN: std::sync::Mutex<Vec<std::sync::Arc<str>>> = std::sync::Mutex::new(Vec::new());
@@ -8997,7 +8946,7 @@ impl State {
     /// byte bias of a raw buffer view: `(slot, bias)`.
     #[allow(clippy::too_many_arguments)]
     /// [`Self::promoted_table_view_slot_inner`], keeping the slots it gives the indirect
-    /// light and reflections stand-ins' places ([`Self::stand_in_promoted`]), GTX 10 build.
+    /// light stand-in's two places ([`Self::stand_in_promoted`]), GTX 10 build.
     #[allow(clippy::too_many_arguments)]
     fn promoted_table_view_slot(
         &mut self,
@@ -9022,12 +8971,6 @@ impl State {
             Some(0)
         } else if !uav && place(crate::ambient::DEPTH) {
             Some(1)
-        } else if uav && place(crate::ambient::MISS_LIGHT) {
-            Some(2)
-        } else if !uav && place(crate::ambient::MISS_DEPTH) {
-            Some(3)
-        } else if uav && place(crate::ambient::RADIANCE) {
-            Some(4)
         } else {
             None
         };
