@@ -776,12 +776,11 @@ pub(crate) struct State {
     promoted_stage_cache: PromotedStageCache,
     /// GTX 10 build: the host slots the promoted bindings of the last dispatch gave the
     /// indirect light stand-in's and the reflections stand-in's places (`crate::ambient::LIGHT`,
-    /// `DEPTH`, `MISS_LIGHT`, `MISS_DEPTH`, `RADIANCE`), each with the title's descriptor
-    /// address it was made from (in that order, 0: none). Radiance keeps the frame's light the
-    /// reflections wait for; air is left as it was (given its place it darkened the picture). A
+    /// `DEPTH`, `MISS_LIGHT`, `MISS_DEPTH`), each with the title's descriptor address it was
+    /// made from (in that order, 0: none). Radiance and air are left as they were. A
     /// replacement with promoted bindings (VODKA 0.7.2's temporal GI) leaves the title's
     /// tables unbuilt, where the stand-in otherwise finds them.
-    stand_in_promoted: [(u64, u32); 5],
+    stand_in_promoted: [(u64, u32); 4],
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
@@ -4312,7 +4311,7 @@ impl State {
         *bundle_slots = SingleSlots::default();
         bundle_scratch.clear();
         promoted_stage_cache.invalidate();
-        *stand_in_promoted = [(0, 0); 5];
+        *stand_in_promoted = [(0, 0); 4];
         *corner = None;
     }
 
@@ -6965,7 +6964,6 @@ impl State {
         let fixed_at: &[(u8, u32)] = match role {
             Role::Resolve => &[LIGHT, DEPTH],
             Role::Miss => &[MISS_LIGHT, MISS_DEPTH],
-            Role::Radiance => &[RADIANCE],
             _ => &[],
         };
         let entry = |kind: ResourceType, (slot, offset): (u8, u32)| {
@@ -8994,8 +8992,6 @@ impl State {
             Some(2)
         } else if !uav && place(crate::ambient::MISS_DEPTH) {
             Some(3)
-        } else if uav && place(crate::ambient::RADIANCE) {
-            Some(4)
         } else {
             None
         };
