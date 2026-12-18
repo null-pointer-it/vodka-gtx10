@@ -536,6 +536,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/lower.rs", "module", "HOST_IS_AMD", Setting("amd")),
     ("emit/lower.rs", "module", "HOST_RDNA2", Setting("rdna2")),
     ("emit/lower.rs", "host_float_bits", "ASKED", EnvCache("LARP_HOST_FLOAT")),
+    ("emit/lower.rs", "nan_scrub", "ON", EnvCache("LARP_NAN_SCRUB")),
     ("emit/lower.rs", "tls", "NEEDS", ThreadScope),
     ("emit/lower.rs", "tls", "CONSOLE_BRANCHES", ThreadScope),
     ("emit/lower.rs", "tls", "LOCAL_WAVES", ThreadScope),
@@ -680,7 +681,7 @@ fn classified(path: &str, name: &str) -> bool {
         || LATER_SWITCHES.contains(&name)
         || matches!(
             (path, name),
-            ("emit/host.rs", "LARP_D3D12_DEBUG" | "LARP_WARP")
+            ("emit/host.rs", "LARP_ADAPTER" | "LARP_D3D12_DEBUG" | "LARP_WARP")
                 | ("emit/validator.rs" | "emit/buffer_tests.rs", "LARP_DXIL")
         )
         || (path == "emit/key.rs" && EMULATION.contains(&name))
@@ -735,6 +736,7 @@ fn literal_switches_are_classified() {
         }
     }
     assert!(reads.is_empty(), "{reads:?}");
+    assert!(!classified("emit/lower.rs", "LARP_ADAPTER"));
     assert!(!classified("emit/lower.rs", "LARP_DXIL"));
     assert!(!classified("emit/mod.rs", "LARP_NEW_SWITCH"));
     assert_eq!(

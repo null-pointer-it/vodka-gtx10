@@ -1,35 +1,24 @@
-# Builds VODKA and the mesh shader patch on Windows for the GTX 10 (Pascal) branch, so every push is
-# compiled on Windows (the port can only be checked there) and the binaries can be downloaded from the run.
-# vodka.exe and the patch build in parallel jobs, each with its Rust build cached between runs (also after a
-# failed run), so a push recompiles only what changed; a third job puts the GTX 10 folder together.
-# A pushed tag v*-gtx10* also makes a GitHub pre-release: skuza's VODKA release zip (UPSTREAM_TAG) with this
-# build's vodka.exe, the patch and the GTX 10 launcher put in, plus SHA256SUMS.txt.
-name: pascal-build
+name: GRAPPA Windows
 
 on:
   push:
     branches: [pascal-gtx10]
-    tags: ['v*-gtx10*']
   pull_request:
     branches: [pascal-gtx10]
   workflow_dispatch:
 
+# Release assets are reviewed separately. CI never changes GitHub releases.
 permissions:
   contents: read
 
-env:
-  # The VODKA release this branch is built on; its zip carries the rest of the package.
-  UPSTREAM_REPO: skuza-oss/vodka
-  UPSTREAM_TAG: v0.7.7
-
 jobs:
-  vodka:
+  core:
     runs-on: windows-2022
     timeout-minutes: 120
     env:
       RUSTFLAGS: -C target-cpu=x86-64-v3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Rust toolchain (rust-toolchain.toml)
         shell: pwsh
@@ -44,47 +33,58 @@ jobs:
         shell: pwsh
         run: cargo test -p larp-shader --features host --release
 
-      - name: Build vodka.exe
+      - name: Build GRAPPA core
         shell: pwsh
         run: cargo build --release -p larp --bin vodka
 
-      # The launcher, GTX 10 aware (launcher/): replaces skuza's vodka-launcher.exe in the zip.
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Build the launcher
-        shell: pwsh
-        working-directory: launcher
+      - name: Stage core
         run: |
-          npm install -g pnpm
-          pnpm install --frozen-lockfile
-          pnpm run build
-          Push-Location src-tauri
-          cargo build --release --locked
-          Pop-Location
-
-      - name: Collect
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target\release\vodka.exe out
-          Copy-Item launcher\src-tauri\target\release\larp-launcher.exe out\vodka-launcher.exe
+          New-Item -ItemType Directory out
+          Copy-Item target\release\vodka.exe out\grappa-core.exe
           if (Test-Path target\shader-replace) { Copy-Item target\shader-replace out -Recurse }
-          $retired = [regex]::Matches(((Get-Content -Raw crates\larp-gpu\src\retired_shaders.rs) -replace '(?m)//.*$',''), '"([0-9a-f]{16}\.\w+)"') | % { $_.Groups[1].Value }
-          if (Test-Path out\shader-replace) { Get-ChildItem out\shader-replace | ? { $retired -contains ($_.Name -replace '\.[^.]+$','') } | Remove-Item }
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: vodka-exe
+          name: grappa-core
           path: out
+          if-no-files-found: error
+          retention-days: 3
+
+  launcher:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher/src-tauri -> target
+          cache-on-failure: true
+      - run: npm install --global pnpm@11.21.0
+      - run: pnpm --dir launcher install --frozen-lockfile
+      - run: python -m pip install Pillow
+      - run: cargo fetch --locked --manifest-path launcher/src-tauri/Cargo.toml
+      - name: Build GRAPPA launcher
+        run: |
+          New-Item -ItemType Directory -Force target | Out-Null
+          python pascal/build_grappa_launcher.py
+      - run: node --experimental-strip-types --test pascal/grappa_native.test.mjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: grappa-launcher
+          path: target/GRAPPA.exe
+          if-no-files-found: error
           retention-days: 3
 
   meshemu:
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Rust toolchain (rust-toolchain.toml)
         shell: pwsh
@@ -97,7 +97,7 @@ jobs:
           cache-on-failure: true
 
       - name: Cache the DirectX Shader Compiler download
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             third-party/meshemu/third_party/dxc
@@ -108,95 +108,44 @@ jobs:
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File third-party\meshemu\build.ps1
 
-      - uses: actions/upload-artifact@v4
+      - name: Test Corner optimizer
+        working-directory: third-party/meshemu/conv
+        run: cargo test --locked
+      - name: Stage MeshEmu
+        run: |
+          $bin = Get-Item third-party/meshemu/dist/*/End/Binaries/Win64
+          Copy-Item -LiteralPath $bin.FullName -Destination out -Recurse
+          Copy-Item pascal/meshemu/* out/meshemu
+      - uses: actions/upload-artifact@v6
         with:
-          name: meshemu-build
-          path: third-party/meshemu/dist
+          name: grappa-meshemu
+          path: out
+          if-no-files-found: error
           retention-days: 3
 
   package:
+    needs: [core, launcher, meshemu]
     runs-on: windows-2022
-    needs: [vodka, meshemu]
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with:
-          name: vodka-exe
-          path: dist/vodka-gtx10
-
-      - uses: actions/download-artifact@v4
+          pattern: grappa-*
+          merge-multiple: true
+          path: dist
+      - name: Verify compiled components and stage notices
+        run: |
+          foreach ($file in 'GRAPPA.exe','grappa-core.exe','d3d12.dll','meshemu/tools/meshemu-conv.exe','meshemu/tools/dxcompiler.dll') {
+            if ((Get-Item "dist/$file" -ErrorAction Stop).Length -eq 0) { throw "Empty file $file" }
+          }
+          if ((Get-Item dist/GRAPPA.exe).VersionInfo.ProductVersion -ne '1.0.0') { throw 'Unexpected launcher version' }
+          Copy-Item LICENSE,README.md dist
+          New-Item -ItemType Directory dist/state/tools -Force
+          Copy-Item pascal/meshemu-corner-maj.ps1 dist/state/tools
+          'CI components only. Use the reviewed release ZIP for gameplay.' | Set-Content dist/BUILD-INFO.txt
+      - uses: actions/upload-artifact@v6
         with:
-          name: meshemu-build
-          path: third-party/meshemu/dist
-
-      - name: Assemble the GTX 10 files
-        shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File scripts\build-meshemu.ps1 -Release dist\vodka-gtx10 -SkipBuild
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vodka-gtx10-${{ github.sha }}
-          path: dist/vodka-gtx10
+          name: GRAPPA-components-${{ github.sha }}
+          path: dist
+          if-no-files-found: error
           retention-days: 14
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: windows-2022
-    needs: [package]
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: vodka-gtx10-${{ github.sha }}
-          path: gtx10
-
-      - name: skuza's VODKA release zip
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force upstream | Out-Null
-          gh release download $env:UPSTREAM_TAG -R $env:UPSTREAM_REPO -p '*.zip' -D upstream
-          $zip = Get-ChildItem upstream -Filter *.zip | Where-Object Name -like 'vodka*win64*' | Select-Object -First 1
-          if (-not $zip) { $zip = Get-ChildItem upstream -Filter *.zip | Select-Object -First 1 }
-          if (-not $zip) { throw "no zip in $env:UPSTREAM_REPO $env:UPSTREAM_TAG" }
-          Write-Host "upstream: $($zip.Name)"
-          Expand-Archive $zip.FullName -DestinationPath upstream\x
-
-      - name: Put the GTX 10 build into it
-        shell: pwsh
-        run: |
-          # The folder of skuza's zip that holds vodka.exe (the zip's top, or one folder in).
-          $root = (Get-ChildItem upstream\x -Recurse -Filter vodka.exe | Select-Object -First 1).Directory.FullName
-          if (-not $root) { throw 'no vodka.exe in the upstream zip' }
-          $name = "vodka-gtx10-$env:TAG"
-          $out = Join-Path $PWD "release\$name"
-          New-Item -ItemType Directory -Force $out | Out-Null
-          Copy-Item (Join-Path $root '*') $out -Recurse -Force
-          Copy-Item gtx10\* $out -Recurse -Force
-          Copy-Item pascal\README.md (Join-Path $out 'README-GTX10.md') -Force
-          Copy-Item LICENSE (Join-Path $out 'LICENSE') -Force
-          Compress-Archive -Path (Join-Path $out '*') -DestinationPath "release\$name.zip"
-          $h = (Get-FileHash "release\$name.zip" -Algorithm SHA256).Hash.ToLower()
-          "$h  $name.zip" | Set-Content release\SHA256SUMS.txt -Encoding ascii
-          Get-Content release\SHA256SUMS.txt
-
-      - name: Publish the pre-release
-        shell: pwsh
-        run: |
-          $notes = @"
-          Unofficial VODKA build for GTX 10 (Pascal) cards: skuza's VODKA $env:UPSTREAM_TAG with the GTX10 pack (mesh shader emulation, no hardware ray tracing needed). Tested on one GTX 1080 Ti.
-
-          **Setup:** extract, run ``powershell -ExecutionPolicy Bypass -Command "& .\scripts\get-runtimes.ps1 -Components D3D12,FSR"`` in the folder, then start ``vodka-launcher.exe``, choose your game folder and press Play. It sets itself up for GTX 10 cards; if you played with ``Play-GTX10.cmd`` before, your shader cache and saves are picked up automatically (the cmd still works too). Full steps, credits and known issues: README-GTX10.md in the zip.
-
-          You need your own copy of the game; this release contains no game files.
-
-          SHA-256 of the zip is in SHA256SUMS.txt. Built from $env:GITHUB_SHA by this repository's pascal-build workflow.
-          "@
-          $notes | Set-Content notes.md -Encoding utf8
-          gh release create $env:TAG (Get-ChildItem release\*.zip).FullName release\SHA256SUMS.txt --prerelease --title "VODKA for GTX 10 - $env:TAG" --notes-file notes.md
