@@ -618,6 +618,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/mod.rs", "module", "RX_9000", Setting("rx9000")),
     ("emit/mod.rs", "shader_opt", "PASSES", EnvCache("LARP_SHADER_OPT")),
     ("emit/mod.rs", "kills_go_on_read", "ASKED", EnvCache("LARP_KILLS_GO_ON")),
+    ("emit/sites.rs", "missed", "ON", EnvCache("LARP_RT_MISS")),
     ("emit/mod.rs", "tls", "FELL_BACK", ThreadScope),
     ("emit/mod.rs", "kept_text", "KEPT", Memo),
     (
