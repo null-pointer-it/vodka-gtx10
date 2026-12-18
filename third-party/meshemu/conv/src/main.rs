@@ -14,6 +14,7 @@
 //!       ops. <out>/stamp.txt (pak size and time, converter build) skips the whole scan when unchanged.
 
 mod dxc;
+mod grappa;
 mod ir;
 mod pak;
 
@@ -264,6 +265,12 @@ fn corner_pair(dxc: &Dxc, dump: &Path, cache: &Path, out: &Path, ms: &str, ps: &
     };
     match attempt() {
         Ok((vs, meta)) => {
+            if out.file_name().is_some_and(|n| n == "cache") {
+                let variants = out.with_file_name("geometry2");
+                if let Err(e) = guarded(|| grappa::generate(dxc, &vs, &variants)) {
+                    eprintln!("Geometry 2 {pair}: {e}, using original Corner");
+                }
+            }
             let tmp = with_ext(&cv, ".tmp");
             write(&tmp, vs)?;
             fs::rename(&tmp, &cv).map_err(err)?;
@@ -621,8 +628,20 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let usage = "usage: meshemu-conv [convert] <dump> <cache> | --lower16 <in> <out> | --opt <in> <out> | \
                  precache <game dir> <out dir> [--lower16] [--jobs N] | corner <dump> <cache> [--out <dir>] [--jobs N] [--limit N] | \
-                 all <dump> <new cache> [--jobs N] [--limit N]";
+                 geometry2 <cache> <out dir> | all <dump> <new cache> [--jobs N] [--limit N]";
     let r = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["geometry2", cache, dst] => Dxc::load(&exe_dir()).and_then(|dxc| {
+            let mut count = 0;
+            for entry in fs::read_dir(cache).map_err(|e| e.to_string())? {
+                let file = entry.map_err(|e| e.to_string())?.path();
+                if !file.to_string_lossy().ends_with(".cv11.dxil") { continue; }
+                if guarded(|| grappa::generate(&dxc, &read(&file)?, Path::new(dst))).map_err(|e| e.0)? {
+                    count += 1;
+                }
+            }
+            println!("Geometry 2: {count} matched");
+            Ok(())
+        }),
         ["--opt", src, dst] => {
             let name = Path::new(src).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
             let r = Dxc::load(&exe_dir()).map_err(ConvertError)
