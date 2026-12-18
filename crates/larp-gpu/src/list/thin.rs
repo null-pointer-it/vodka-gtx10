@@ -57,6 +57,22 @@ use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
 /// the best of 128, 384, 1024 and 4096 at a heavy spot).
 const CHUNK: usize = 384;
 
+fn geometry4() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GRAPPA_GEOMETRY_V4").as_deref() == Ok("1"))
+}
+
+fn geometry5() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| geometry4() && std::env::var("GRAPPA_GEOMETRY_V5").as_deref() == Ok("1"))
+}
+
+// Start graphics translation early. When two chunks are already outstanding,
+// amortize the producer lock without exceeding the usual 640-word buffer.
+fn graphics_limit(first: bool, outstanding: usize) -> usize {
+    if first { CHUNK / 2 } else if outstanding >= 2 { CHUNK + 128 } else { CHUNK }
+}
+
 fn chunk() -> usize {
     CHUNK
 }
@@ -236,6 +252,7 @@ impl Retained {
 /// handed over yet.
 #[derive(Default)]
 pub(super) struct Front {
+    handoff_limit: usize,
     recording: Option<Arc<Recording>>,
     words: Vec<u64>,
     /// COM objects (`Pipeline`, `Resource`, `Heap`, `Signature`, ...) referenced
@@ -314,6 +331,7 @@ impl Front {
         }
         let recording = Arc::new(Recording::new(kind));
         self.recording = Some(recording);
+        self.handoff_limit = if kind == 0 && geometry4() { graphics_limit(true, 0) } else { CHUNK };
         self.unrecorded.clear();
         self.has_work = false;
         self.handed_any = false;
@@ -333,9 +351,15 @@ impl Front {
         // Include the header in the same append. Only the following words count as arguments.
         command[0] |= (N as u64 - 1) << 16;
         self.words.extend_from_slice(&command);
-        if self.words.len() >= chunk() {
+        if self.should_flush() {
             self.hand_over();
         }
+    }
+
+    #[inline]
+    fn should_flush(&self) -> bool {
+        // Keep state-only prefixes eligible for empty-list elision.
+        self.words.len() >= self.handoff_limit && (self.has_work || self.words.len() >= CHUNK)
     }
 
     /// [`Self::put`] of some words and then the bytes of some things.
@@ -357,7 +381,7 @@ impl Front {
         }
         let len = (self.words.len() - at - 1) as u64;
         self.words[at] = op | len << 16;
-        if self.words.len() >= chunk() {
+        if self.should_flush() {
             self.hand_over();
         }
     }
@@ -379,6 +403,9 @@ impl Front {
         let schedule = {
             let mut inner = held(&recording.inner);
             inner.chunks.push(words);
+            if !self.closed && recording.kind == 0 && geometry4() {
+                self.handoff_limit = graphics_limit(false, inner.chunks.len() - inner.finished);
+            }
             inner.advance_by(&recording.handed_words, word_count);
             inner.advance(&recording.handed);
             // Keep the front's allocation warm. Membership spans chunks,
@@ -806,6 +833,30 @@ fn take_ready(ready: &mut VecDeque<Arc<Recording>>, submitting: bool, by_size: b
         return Some(required);
     }
     ready.pop_front()
+}
+
+// Before a submission arrives, spread heavy graphics jobs across idle lanes.
+// Bound lock time, never jump a copy/compute job, and alternate with FIFO
+// on each lane so a continuous stream of large lists cannot starve the head.
+fn balanced_pop(ready: &mut VecDeque<Arc<Recording>>, fifo: &mut bool) -> Option<Arc<Recording>> {
+    if *fifo || ready.len() < 2 {
+        *fifo = false;
+        return ready.pop_front();
+    }
+    let mut best = 0;
+    let mut cost = 0u64;
+    for (i, rec) in ready.iter().take(8).enumerate() {
+        if rec.kind != 0 || rec.required.load(Acquire) || rec.waiters.load(Acquire) != 0 {
+            break;
+        }
+        let words = rec.remaining_work();
+        if i == 0 || words > cost.saturating_add(CHUNK as u64 / 2) {
+            best = i;
+            cost = words;
+        }
+    }
+    *fifo = best != 0;
+    ready.remove(best)
 }
 
 // Called with the current recording's inner lock, before taking its next
@@ -1765,8 +1816,10 @@ fn start() {
     let prio_mode = priority_mode();
     let fast_cores = fast_cores_enabled();
     let by_size = largest_first();
+    let balance = geometry5() && by_size;
     for i in 0..n {
         let worker = move || {
+            let mut fifo = false;
             TRANSLATOR.set(true);
             let slot = i.min(MOST_THREADS - 1);
             SHARD.set(slot);
@@ -1786,7 +1839,14 @@ fn start() {
                         let submitting = SUBMITTING.load(Acquire) != 0;
                         let capped = !ready.queue.is_empty() && !submitting
                             && ACTIVE_WORKERS.load(Acquire) >= background_limit(n, stream_pressure());
-                        if !capped && let Some(r) = take_ready(&mut ready.queue, submitting, by_size) {
+                        let next = if capped {
+                            None
+                        } else if balance && !submitting {
+                            balanced_pop(&mut ready.queue, &mut fifo)
+                        } else {
+                            take_ready(&mut ready.queue, submitting, by_size)
+                        };
+                        if let Some(r) = next {
                             // Admissions are serialized by READY. Count calm work too so a
                             // pressure transition sees already-running background slices.
                             break (r, ActiveWorker::admit(slot));
@@ -1833,6 +1893,7 @@ fn start() {
     }
     tracing::info!(
         threads = n,
+        geometry5 = balance,
         early_priority = early_priority(),
         largest_first = by_size,
         priority = prio_mode.label(),
@@ -1975,6 +2036,7 @@ fn promote_pending(
 /// submitting thread steal & translate queued work before waiting on in-flight lists.
 pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     let thin_t0 = std::time::Instant::now();
+    let g4 = geometry4();
     let threshold = trace_us();
     let prioritize = early_priority();
     let by_size = largest_first();
@@ -1985,8 +2047,8 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     let mut inline_lists = 0usize;
     let mut waits = 0usize;
     let mut out = Vec::with_capacity(lists.len());
-    let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
-    let mut pending: Vec<Arc<Recording>> = Vec::new();
+    let mut slots = smallvec::SmallVec::<[Option<Arc<Recording>>; 16]>::with_capacity(lists.len());
+    let mut pending = smallvec::SmallVec::<[Arc<Recording>; 16]>::new();
     // Pre-mark every incomplete recording in this batch before closing any list
     // so workers waking or hitting a chunk boundary immediately see the full
     // batch (including large recordings near the end of `lists`).
@@ -2034,7 +2096,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             }
         }
         let mut run_inline = |rec: Arc<Recording>| {
-            let start = (threshold != 0).then(std::time::Instant::now);
+            let start = (g4 || threshold != 0).then(std::time::Instant::now);
             rec.run_guarded();
             if let Some(start) = start {
                 inline_us += start.elapsed().as_micros() as u64;
@@ -2043,14 +2105,25 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         };
         // Claim the first (largest) queued recording and leave the rest at the
         // front of `READY` for workers, waking any idle workers immediately.
-        let (first, wake) = promote_pending(&mut pending, &READY, by_size);
+        // The pre-mark pass can overlap a substantial part of translation.
+        // Remove finished work before sorting and locking the shared queue.
+        if geometry5() {
+            pending.retain(|rec| !rec.done());
+        }
+        let (first, wake) = if pending.is_empty() {
+            (None, 0)
+        } else {
+            promote_pending(&mut pending, &READY, by_size)
+        };
         wake_workers(wake);
         if let Some(rec) = first {
             run_inline(rec);
         }
         // Drain all remaining incomplete recordings: prefer stealing any
         // queued item in this batch over sleeping on an in-flight item.
-        let mut check_ready = true;
+        // Promotion already checked the sole recording under READY. If a
+        // handoff races this decision the timeout still retries the claim.
+        let mut check_ready = !(g4 && prioritize && incomplete == 1);
         loop {
             pending.retain(|r| !r.done());
             if pending.is_empty() {
@@ -2085,9 +2158,18 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             // All remaining recordings are actively running on `larp-list-*`
             // threads; wait on the first (largest) one.
             let target = &pending[0];
+            // A finishing worker publishes done before signalling. Avoid a
+            // lock and OS park for short tails, never spin through a timeout.
+            if g4 && waits == 0 {
+                for _ in 0..32 {
+                    if target.done() { break; }
+                    std::hint::spin_loop();
+                }
+                if target.done() { continue; }
+            }
             let inner = held(&target.inner);
             if !target.done() {
-                let start = (threshold != 0).then(std::time::Instant::now);
+                let start = (g4 || threshold != 0).then(std::time::Instant::now);
                 let notified = target.wait_for_change(inner, true, std::time::Duration::from_millis(5));
                 if !notified {
                     check_ready = true;
@@ -2125,6 +2207,10 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     out.truncate(written);
     let total_us = thin_t0.elapsed().as_micros() as u64;
     crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, total_us);
+    if g4 {
+        crate::host::G4_INLINE_US.fetch_add(inline_us, Relaxed);
+        crate::host::G4_SLEEP_US.fetch_add(sleep_us, Relaxed);
+    }
     if threshold != 0 && total_us >= threshold {
         tracing::info!(
             total_us, closed_us, inline_us, sleep_us, inline_lists, waits, incomplete,
@@ -3250,6 +3336,55 @@ mod scheduler_tests {
         let r = Arc::new(Recording::new(0));
         r.required.store(required, Release);
         r
+    }
+
+    #[test]
+    fn geometry5_balances_backlog_without_starving_or_crossing_dependencies() {
+        let small = job(false);
+        let big = job(false);
+        big.handed_words.store(1024, Relaxed);
+        let mut fifo = false;
+        let mut q = VecDeque::from([small.clone(), big.clone(), job(false)]);
+        assert!(Arc::ptr_eq(&balanced_pop(&mut q, &mut fifo).unwrap(), &big));
+        q.push_back(big.clone());
+        assert!(Arc::ptr_eq(&balanced_pop(&mut q, &mut fifo).unwrap(), &small));
+        for barrier in [job(true), Arc::new(Recording::new(2)), job(false)] {
+            if barrier.kind == 0 && !barrier.required.load(Relaxed) {
+                barrier.waiters.store(1, Relaxed);
+            }
+            let mut q = VecDeque::from([small.clone(), barrier.clone(), big.clone()]);
+            assert!(Arc::ptr_eq(&balanced_pop(&mut q, &mut fifo).unwrap(), &small));
+            assert!(Arc::ptr_eq(&balanced_pop(&mut q, &mut fifo).unwrap(), &barrier));
+            assert!(Arc::ptr_eq(&balanced_pop(&mut q, &mut fifo).unwrap(), &big));
+            assert!(q.is_empty());
+        }
+    }
+
+    #[test]
+    fn geometry4_batches_only_complete_commands_and_preserves_state_prefixes() {
+        let mut f = Front::default();
+        f.begin(0, std::ptr::null());
+        f.handoff_limit = graphics_limit(true, 0);
+        let r = f.recording.clone().unwrap();
+        held(&r.inner).scheduled = true;
+        while f.words.len() < CHUNK / 2 {
+            f.put([Plain::GRAPHICS_CONSTANT as u64, 0, 4, 0]);
+        }
+        assert_eq!(r.handed.load(Acquire), 0);
+        f.put([Plain::DRAW_INDEXED as u64, 12, 3, 5, 0, 9]);
+        assert_eq!(held(&r.inner).chunks[0].len(), CHUNK / 2 + 2 + 6);
+        assert_eq!(graphics_limit(false, 1), CHUNK);
+        assert_eq!(graphics_limit(false, 2), 512);
+        if geometry4() {
+            for _ in 0..64 {
+                f.put([Plain::DRAW_INDEXED as u64, 12, 3, 5, 0, 9]);
+            }
+            assert_eq!(f.handoff_limit, 512);
+            f.close();
+            let inner = held(&r.inner);
+            assert_eq!(inner.chunks[1].len(), CHUNK);
+            assert_eq!(inner.chunks[2], [CLOSE]);
+        }
     }
 
     #[test]
@@ -4394,6 +4529,8 @@ mod chunk_tests {
         assert!(front.words.is_empty());
         front.begin(0, std::ptr::null());
         front.words.shrink_to_fit();
+        let recording = front.recording.clone().unwrap();
+        held(&recording.inner).scheduled = true;
         let mut reference = vec![RESET | (1 << 16), 0];
         let mut emit = |op: u64, args: &[u64]| {
             reference.push(op | (args.len() as u64) << 16);
@@ -4409,8 +4546,10 @@ mod chunk_tests {
         }
         front.put([CLOSE]);
         emit(CLOSE, &[]);
-        assert_eq!(front.words, reference);
-        assert!(commands(&front.words).eq(commands(&reference)));
+        let inner = held(&recording.inner);
+        let streams = inner.chunks.iter().chain(std::iter::once(&front.words));
+        assert!(streams.clone().flatten().eq(reference.iter()));
+        assert!(streams.flat_map(|v| commands(v)).eq(commands(&reference)));
     }
 
     #[test]
@@ -4418,13 +4557,14 @@ mod chunk_tests {
         let mut list = super::upload_tests::closed_list();
         let front = list.thin.get_mut().unwrap();
         front.begin(0, std::ptr::null());
+        let boundary = front.handoff_limit;
         let recording = front.recording.clone().unwrap();
         // Inspect the stream without scheduling a translator.
         held(&recording.inner).scheduled = true;
 
         let this: This = (&raw mut *list).cast_const().cast();
         let mut expected = vec![RESET | (1 << 16), 0];
-        while expected.len() + 2 < chunk() {
+        while expected.len() + 2 < boundary {
             topology(this, 4);
             expected.extend([Plain::TOPOLOGY as u64 | (1 << 16), 4]);
         }

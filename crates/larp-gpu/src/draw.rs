@@ -12883,7 +12883,7 @@ impl State {
         if kind == MESH && max == 1 && count.is_none() {
             let vertices = crate::meshemu::corner(&p.pso);
             if vertices != 0
-                && let Some(draw) = host_signature_cloned(DRAW, crate::meshemu::SLOT)
+                && let Some(draw) = corner_draw_signature()
             {
                 args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
                 if let Some((scratch, at, _opened)) = self.corner_place(list, &args, offset, vertices) {
@@ -12895,7 +12895,7 @@ impl State {
                     list.note_program(|| self.program_text("indirect corner"));
                     // SAFETY: an open list with everything set; the scratch
                     // buffer is the list's, the signature cached.
-                    unsafe { list.list.ExecuteIndirect(&draw, 1, &scratch, at, None, 0) };
+                    unsafe { list.list.ExecuteIndirect(draw, 1, &scratch, at, None, 0) };
                     crate::meshemu::DRAWN.fetch_add(1, Ordering::Relaxed);
                     inc_drawn();
                     return true;
@@ -13252,6 +13252,18 @@ fn has_host_signature(kind: u32, stride: u32) -> bool {
     };
     HOST_SIGNATURES.with_borrow_mut(|m| m.push(((kind, stride), signature)));
     true
+}
+
+/// The corner path always uses a single DRAW with the same byte stride.
+/// Keep one strong reference for the same lifetime as host_signature_made's
+/// global cache. Failed creation is retryable. No per-draw COM refcounting.
+fn corner_draw_signature() -> Option<&'static ID3D12CommandSignature> {
+    static CORNER_DRAW: std::sync::OnceLock<ID3D12CommandSignature> = std::sync::OnceLock::new();
+    if let Some(draw) = CORNER_DRAW.get() {
+        return Some(draw);
+    }
+    let draw = host_signature_made(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW.0 as u32, crate::meshemu::SLOT)?;
+    Some(CORNER_DRAW.get_or_init(|| draw))
 }
 
 /// Returns a cloned host command signature for `(kind, stride)` from the

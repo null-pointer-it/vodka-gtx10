@@ -61,6 +61,11 @@ pub fn run(
             tracing::warn!("reflections: unrecognized GI table, leaving ranges unchanged");
         }
     }
+    // Select the leaf pixel variants before the immutable replacement set opens.
+    let title_dir = exe.parent().unwrap_or(Path::new("."));
+    let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
+    let title = larp_hle::runtime::Title::from_manifest(&manifest);
+    larp_hle::settings::prepare_screen_effects(&cfg.data_dir.join(format!("{:08X}/settings.ini", title.id)));
     let images = cfg.cache_subdir("images")?;
     let shaders = cfg.cache_subdir("shaders")?;
     larp_hle::modules::d3d12x::use_shader_cache(shaders.clone());
@@ -95,11 +100,6 @@ pub fn run(
         HostPolicy::default()
     });
     let wanted = |dll: &str| title_dll(&resolver.host, dll);
-    let title_dir = exe.parent().unwrap_or(Path::new("."));
-    // A missing manifest leaves id 0 and no storage quota.
-    let manifest =
-        std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
-    let title = larp_hle::runtime::Title::from_manifest(&manifest);
     let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id))?;
     println!(
         "title          {:08X}, storage {} ({} MB)",

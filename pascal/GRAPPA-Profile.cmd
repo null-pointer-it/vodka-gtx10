@@ -1,14 +1,25 @@
 @echo off
 setlocal
+set "GRAPPA_COMPACT_CACHE=1"
 set "GRAPPA_VARIANTS="
 set "GRAPPA_GEOMETRY="
 set "GRAPPA_GEOMETRY_V2="
+set "GRAPPA_GEOMETRY_V3="
+set "GRAPPA_INDIRECT="
+set "GRAPPA_COMPUTE2="
 set "GRAPPA_NO_PROFILE="
 if /i "%~1"=="compute" set "GRAPPA_VARIANTS=1"
 if /i "%~1"=="geometry" set "GRAPPA_GEOMETRY=1"
 if /i "%~1"=="geometry2" (
     set "GRAPPA_GEOMETRY=1"
     set "GRAPPA_GEOMETRY_V2=1"
+    if /i "%~3"=="indirect" set "GRAPPA_INDIRECT=1"
+    if /i "%~3"=="indirect" if /i "%~4"=="compute2" set "GRAPPA_COMPUTE2=1"
+)
+if /i "%~1"=="geometry3" (
+    set "GRAPPA_GEOMETRY=1"
+    set "GRAPPA_GEOMETRY_V2=1"
+    set "GRAPPA_GEOMETRY_V3=1"
 )
 if /i "%~2"=="play" set "GRAPPA_NO_PROFILE=1"
 cd /d "%~dp0" || exit /b 1

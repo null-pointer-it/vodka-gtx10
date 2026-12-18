@@ -623,7 +623,22 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "tuavs"));
     let (interfaces, paths): (Vec<PathBuf>, Vec<PathBuf>) =
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
+    let leaves = crate::pipeline::leaf_quality();
+    tracing::info!(leaves, "GRAPPA tree leaves at startup");
     for path in paths {
+        let path = if bundled && matches!(leaves, "low" | "medium" | "high")
+            && matches!(path.file_name().and_then(|n| n.to_str()),
+                Some("6539386abadf88c7.pixel.dxil" | "64ea0f3428db6a24.pixel.dxil"))
+        {
+            let variant = dir.join("leaves").join(leaves).join(path.file_name().unwrap());
+            if variant.is_file() {
+                tracing::info!(file = %variant.display(), "leaf quality shader");
+                variant
+            } else {
+                tracing::warn!(file = %variant.display(), "missing leaf variant, using full detail");
+                path
+            }
+        } else { path };
         match load_file(&path, bundled) {
             Ok((key, file)) => {
                 files.insert(key, file);

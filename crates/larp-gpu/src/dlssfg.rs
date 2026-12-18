@@ -623,6 +623,39 @@ fn carry_reset<T>(
 /// By generator ([`Generator::index`]).
 static GENERATED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static GENERATED_PRESENTED: AtomicU64 = AtomicU64::new(0);
+static MVFG_REPEATS: AtomicU64 = AtomicU64::new(0);
+static MVFG_TURNS: AtomicU64 = AtomicU64::new(0);
+static MVFG_UNFOCUSED: AtomicU64 = AtomicU64::new(0);
+static MVFG_GAPS: AtomicU64 = AtomicU64::new(0);
+static MVFG_TOO_CLOSE: AtomicU64 = AtomicU64::new(0);
+static MVFG_REJECTED: AtomicU64 = AtomicU64::new(0);
+static MVFG_RECOVERED: AtomicU64 = AtomicU64::new(0);
+
+// Sample existing counters on the host's reporting interval. No GPU queries,
+// fence waits or changes to the diagnostics build's own counter collection.
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) fn report_mvfg(seconds: f64, frames: f64) {
+    if !crate::mvfg::grappa_v2() || running() != Some(Generator::Mvfg) || seconds <= 0.0 {
+        return;
+    }
+    let take = |counter: &AtomicU64| counter.swap(0, Relaxed);
+    let presented = take(&GENERATED_PRESENTED);
+    let repeats = take(&MVFG_REPEATS);
+    let interpolated = presented.saturating_sub(repeats);
+    tracing::info!(
+        seconds, frames, presented, repeats, interpolated, multiplier = generated_each() + 1,
+        generated = take(&GENERATED[Generator::Mvfg.index()]),
+        dropped = take(&DROPPED), resets = take(&RESETS), turns = take(&MVFG_TURNS),
+        failed = take(&FAILED[Generator::Mvfg.index()]),
+        unfocused = take(&MVFG_UNFOCUSED), gaps = take(&MVFG_GAPS),
+        no_inputs = take(&NO_INPUTS), no_camera = take(&NO_CAMERA),
+        bypass = take(&STEPPED_ASIDE), catch_up = take(&LATE),
+        v21 = crate::mvfg::grappa_v21(),
+        v22 = crate::mvfg::grappa_v22(), too_close = take(&MVFG_TOO_CLOSE),
+        rejected = take(&MVFG_REJECTED), recovered = take(&MVFG_RECOVERED),
+        "GRAPPA MVFG2: title frames and successful extra presents"
+    );
+}
 static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 static STATUS: AtomicU64 = AtomicU64::new(0);
 static ERRORS: AtomicU64 = AtomicU64::new(0);
@@ -1201,7 +1234,7 @@ struct OwnList {
 /// generation is reset, so the generated frames show the title's picture
 /// instead of a warp whose motion is too large to fill (smeared blocks on a
 /// fast mouse flick at a low base rate).
-fn turned_too_far(earlier: &View, view: &View) -> bool {
+fn turn_policy(earlier: &View, view: &View, adaptive: bool) -> (bool, f32) {
     static LIMIT: OnceLock<f32> = OnceLock::new();
     let limit = *LIMIT.get_or_init(|| {
         let degrees = std::env::var("LARP_FG_TURN_RESET")
@@ -1215,16 +1248,18 @@ fn turned_too_far(earlier: &View, view: &View) -> bool {
         degrees
     });
     if limit <= 0.0 {
-        return false;
+        return (false, 0.0);
     }
     let (a, b) = (earlier.axes()[2], view.axes()[2]);
     let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let len = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() * (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
     if !(len > 0.0) {
-        return false;
+        return (false, 0.0);
     }
     let cos = (dot / len).clamp(-1.0, 1.0);
-    cos.acos().to_degrees() > limit
+    let degrees = cos.acos().to_degrees();
+    let x = if adaptive { ((degrees - 2.0) / 10.0).clamp(0.0, 1.0) } else { 0.0 };
+    (degrees > limit, x * x * (3.0 - 2.0 * x))
 }
 
 /// The pictures of ours a frame goes through: the title's own, kept until
@@ -1323,6 +1358,9 @@ struct Cadence {
     interval: Option<Duration>,
     kept: Option<Instant>,
     paired: bool,
+    adaptive: bool,
+    wake_lag: Duration,
+    jitter: Duration,
 }
 
 impl Cadence {
@@ -1355,6 +1393,79 @@ impl Cadence {
     fn earliest_real(&self) -> Option<Instant> {
         self.kept?.checked_add(self.interval? / 4)
     }
+
+    // A long gap since the last real frame is not a reason to discard a
+    // fresh midpoint. Do keep a minimum spacing, without sleeping for it.
+    fn permit_mvfg(&self, now: Instant) -> bool {
+        let Some(interval) = self.interval else { return false };
+        let spacing = if self.adaptive {
+            (interval / 7).clamp(Duration::from_millis(4), Duration::from_millis(6))
+        } else {
+            (interval / 5).clamp(Duration::from_millis(3), Duration::from_millis(9))
+        };
+        self.kept.is_none_or(|kept| now.saturating_duration_since(kept) >= spacing)
+    }
+
+    fn observe_step(&mut self, step: Duration) {
+        if let Some(interval) = self.interval {
+            let deviation = step.max(interval) - step.min(interval);
+            self.jitter = (self.jitter * 3 + deviation.min(interval / 3)) / 4;
+        }
+    }
+
+    fn observe_wake(&mut self, due: Instant, entered: Instant) {
+        let lag = entered.saturating_duration_since(due).min(Duration::from_millis(6));
+        self.wake_lag = (self.wake_lag * 3 + lag) / 4;
+    }
+
+    fn mvfg_due(&self, first: Show) -> Option<Instant> {
+        let interval = self.interval?;
+        let Show::Called { entered, hr: 0, .. } = first else { return None };
+        // A late midpoint should not push the next real frame just as late.
+        // Only shorten the hold, never increase latency above half a frame.
+        let mut hold = interval / 2;
+        if self.paired && let Some(last) = self.kept {
+            let late = entered.saturating_duration_since(last).saturating_sub(hold);
+            hold -= (late / 2).min(interval / 6);
+        }
+        if self.adaptive {
+            // Budget for late wakeups and uneven arrivals without spinning,
+            // delaying the game, or squeezing either half below a third.
+            let lead = (self.wake_lag + self.jitter / 2).min(Duration::from_millis(4));
+            hold = hold.saturating_sub(lead).max(interval / 3);
+        }
+        entered.checked_add(hold)
+    }
+}
+
+// The first generated picture is presented by the title thread. The pacer
+// owns the rest of the same texture set until it presents the real frame.
+#[derive(Clone, Copy, Debug)]
+struct ExtraPresents {
+    next: u32,
+    count: u32,
+    step: Duration,
+    repeated: bool,
+}
+
+impl ExtraPresents {
+    fn new(count: u32, interval: Duration, repeated: bool) -> Self {
+        Self { next: 1, count, step: interval / (count + 1), repeated }
+    }
+
+    fn remaining(&self) -> u64 {
+        u64::from(self.count - self.next)
+    }
+
+    fn advance(&mut self, due: Instant, now: Instant) -> Option<(usize, Instant)> {
+        if self.next >= self.count { return None; }
+        let next_due = due + self.step;
+        // Never burst through stale images or postpone a real picture for one.
+        if now >= next_due - self.step / 3 { return None; }
+        let index = self.next;
+        self.next += 1;
+        Some((index as usize, next_due))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1377,7 +1488,15 @@ fn focused_window(swap_chain: &IDXGISwapChain3) -> bool {
     unsafe {
         swap_chain.GetHwnd().ok().is_none_or(|hwnd| {
             let fg = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
-            fg.0.is_null() || fg == hwnd
+            if fg.0.is_null() || fg == hwnd { return true; }
+            // The overlay can own a separate foreground window after a menu.
+            if !crate::mvfg::grappa_v21() || running() != Some(Generator::Mvfg) {
+                return false;
+            }
+            use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsIconic};
+            let mut pid = 0;
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+            pid == std::process::id() && !IsIconic(hwnd).as_bool()
         })
     }
 }
@@ -1402,8 +1521,9 @@ struct Presenting {
     stretched: Option<(ID3D12Resource, [u32; 2], i32)>,
     /// Things lists of ours name, each until our fence passes its value.
     retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
-    /// FSR 2x queues exactly one real picture per successful generated call.
+    /// Next present deadline. Only MVFG 3x and 4x queue extra intermediates.
     waiting: Option<Instant>,
+    extras: Option<ExtraPresents>,
     cadence: Cadence,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
@@ -1442,6 +1562,7 @@ impl Presenting {
             stretched: None,
             retiring: Vec::new(),
             waiting: None,
+            extras: None,
             cadence: Cadence::default(),
             earlier: None,
             anew: true,
@@ -1476,6 +1597,7 @@ impl Presenting {
     fn resize_ready(&mut self, done: Finished) {
         retire_completed(&mut self.retiring, done);
         if self.waiting.take().is_some() {
+            self.discard_extras();
             CANCELED.fetch_add(1, Relaxed);
         }
         self.reset_cadence();
@@ -1580,6 +1702,7 @@ impl Presenting {
         let whole = [pictures.made_for.0, pictures.made_for.1] == size;
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        let mv21 = self.owner == Generator::Mvfg && crate::mvfg::grappa_v21();
         let ran = self.run_if(host, |list| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
@@ -1612,7 +1735,11 @@ impl Presenting {
                 }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
-        }, |cadence| shown == Shown::Kept || cadence.permit(Instant::now(), false));
+        }, |cadence| shown == Shown::Kept || if mv21 {
+            cadence.permit_mvfg(Instant::now())
+        } else {
+            cadence.permit(Instant::now(), false)
+        });
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
@@ -1687,12 +1814,26 @@ impl Presenting {
         }
     }
 
+    fn discard_extras(&mut self) {
+        if let Some(tail) = self.extras.take() {
+            DROPPED.fetch_add(tail.remaining(), Relaxed);
+        }
+    }
+
     // Both claimants hold PRESENTING through the deadline and DXGI call.
     fn catch_up(&mut self, host: &Host) -> bool {
         let Some(due) = self.waiting else { return false };
         self.reap();
         self.waiting = None;
-        wait_for_picture(due);
+        self.discard_extras();
+        if self.cadence.adaptive {
+            // The next real picture already arrived. Only finish the
+            // minimum display interval of the preceding midpoint.
+            let slack = self.cadence.interval.unwrap_or_default() / 12;
+            wait_for_picture(due.checked_sub(slack).unwrap_or(due));
+        } else {
+            wait_for_picture(due);
+        }
         LATE.fetch_add(1, Relaxed);
         tracing::trace!(?due, wake = ?Instant::now(), "FSR kept picture claimed by title");
         self.kept(host, true);
@@ -2039,7 +2180,16 @@ pub(crate) fn present(
     }
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
-    let step = p.cadence.arrive(arrival, focused_window(swap_chain));
+    let focused = focused_window(swap_chain);
+    let step = p.cadence.arrive(arrival, focused);
+    let mv21 = generator == Generator::Mvfg && crate::mvfg::grappa_v21();
+    p.cadence.adaptive = mv21 && crate::mvfg::grappa_v22();
+    if p.cadence.adaptive && let Some(duration) = step {
+        p.cadence.observe_step(duration);
+    }
+    if mv21 && step.is_none() {
+        (if focused { &MVFG_GAPS } else { &MVFG_UNFOCUSED }).fetch_add(1, Relaxed);
+    }
     let inputs = take_submitted();
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
@@ -2104,10 +2254,13 @@ pub(crate) fn present(
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
-    let reset = p.anew
-        || inputs.reset
-        || p.earlier.is_none()
-        || p.earlier.as_ref().is_some_and(|e| turned_too_far(e, &view));
+    let adaptive = generator == Generator::Mvfg && crate::mvfg::grappa_v2();
+    let (cut, turn) = p.earlier.as_ref().map_or((false, 0.0), |e| turn_policy(e, &view, adaptive));
+    let reset = p.anew || inputs.reset || p.earlier.is_none() || cut;
+    let mut repeated = false;
+    if adaptive && turn > 0.0 {
+        MVFG_TURNS.fetch_add(1, Relaxed);
+    }
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted && f.generator == generator);
     let mut made = None;
     // Why the generation failed, if it did.
@@ -2189,8 +2342,12 @@ pub(crate) fn present(
                             planes: inputs.planes,
                             depth_inverted: inputs.depth_inverted,
                             reset,
+                            turn,
                         };
-                        failure = context.generate(list, &frame).err();
+                        match context.generate(list, &frame) {
+                            Ok(copy) => repeated = copy,
+                            Err(why) => failure = Some(why),
+                        }
                     }
                 }
                 let to_show: Vec<_> = pictures
@@ -2247,14 +2404,41 @@ pub(crate) fn present(
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
-    debug_assert_eq!(each, 1);
-    if !p.cadence.permit(Instant::now(), caught_up) {
-        DROPPED.fetch_add(1, Relaxed);
+    debug_assert!(each == 1 || generator == Generator::Mvfg);
+    let decision = Instant::now();
+    let permit = if mv21 { p.cadence.permit_mvfg(decision) } else { p.cadence.permit(decision, caught_up) };
+    if !permit {
+        DROPPED.fetch_add(u64::from(each), Relaxed);
+        if mv21 {
+            MVFG_TOO_CLOSE.fetch_add(u64::from(each), Relaxed);
+            // The MVFG list has already copied the current inputs into
+            // history. A skipped midpoint does not invalidate these copies.
+            // kept() still cuts on any real presentation failure.
+            return p.kept(host, false);
+        }
         return p.real_only(host, if caught_up { "catch-up" } else { "spacing" });
     }
     let first = p.show(host, Shown::Generated(0));
-    let Some(due) = p.cadence.interval.and_then(|interval| first.due(interval)) else {
-        DROPPED.fetch_add(1, Relaxed);
+    if adaptive && repeated && matches!(first, Show::Called { hr: 0, .. }) {
+        MVFG_REPEATS.fetch_add(1, Relaxed);
+    }
+    let due = if each > 1 {
+        if let (Some(interval), Show::Called { entered, hr: 0, .. }) = (p.cadence.interval, first) {
+            // Reserve room for an early title arrival. Split the lead across
+            // all generated slots instead of bunching the last two presents.
+            let lead = if p.cadence.adaptive {
+                (p.cadence.jitter + p.cadence.wake_lag).min(interval / 8)
+            } else { Duration::ZERO };
+            let tail = ExtraPresents::new(each, interval - lead, repeated);
+            p.extras = Some(tail);
+            Some(entered + tail.step)
+        } else { None }
+    } else if mv21 { p.cadence.mvfg_due(first) } else { p.cadence.interval.and_then(|interval| first.due(interval)) };
+    let Some(due) = due else {
+        DROPPED.fetch_add(u64::from(each), Relaxed);
+        if mv21 {
+            MVFG_REJECTED.fetch_add(u64::from(each), Relaxed);
+        }
         p.cut();
         return match first {
             Show::Called { hr, .. } if hr > 0 => {
@@ -2265,6 +2449,11 @@ pub(crate) fn present(
             _ => p.real_only(host, "generated picture rejected or unavailable"),
         };
     };
+    if p.cadence.adaptive && !repeated && let (Some(last), Some(interval)) = (p.cadence.kept, p.cadence.interval) {
+        if decision.saturating_duration_since(last) < (interval / 5).clamp(Duration::from_millis(3), Duration::from_millis(9)) {
+            MVFG_RECOVERED.fetch_add(1, Relaxed);
+        }
+    }
     if let Show::Called { returned, .. } = first {
         tracing::trace!(?due, ?returned, already_due = returned >= due, "FSR kept deadline");
     }
@@ -2857,8 +3046,24 @@ fn pacer(host: &'static Host) {
                         let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
                         p.reap();
                         p.waiting = None;
+                        if let Some(mut tail) = p.extras.take() {
+                            if let Some((index, next_due)) = tail.advance(at, Instant::now()) {
+                                if matches!(p.show(host, Shown::Generated(index)), Show::Called { hr: 0, .. }) {
+                                    if tail.repeated { MVFG_REPEATS.fetch_add(1, Relaxed); }
+                                    p.waiting = Some(next_due);
+                                    if tail.remaining() != 0 { p.extras = Some(tail); }
+                                    continue;
+                                }
+                                MVFG_REJECTED.fetch_add(1, Relaxed);
+                                DROPPED.fetch_add(1, Relaxed);
+                            }
+                            DROPPED.fetch_add(tail.remaining(), Relaxed);
+                        }
                         tracing::trace!(due = ?at, late_us = (now - at).as_micros() as u64, "FSR worker kept picture");
                         p.kept(host, true);
+                        if p.cadence.adaptive && p.cadence.paired && let Some(entered) = p.cadence.kept {
+                            p.cadence.observe_wake(at, entered);
+                        }
                     }
                     presenting
                 }
@@ -2926,6 +3131,29 @@ pub(crate) fn report(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::{Arc, AtomicBool, COPY_SLOTS, CopySlot, continuous_interval, copy_slot, dlss_status, recent_presents};
+
+    #[test]
+    fn mvfg_paces_every_intermediate_before_the_real_frame() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        for multiplier in 2..=4 {
+            let mut queue = super::ExtraPresents::new(multiplier - 1, Duration::from_millis(36), false);
+            let step = Duration::from_millis(36) / multiplier;
+            let mut due = start + step;
+            for index in 1..multiplier - 1 {
+                let (shown, next) = queue.advance(due, due).unwrap();
+                assert_eq!(shown, index as usize);
+                assert_eq!(next, start + step * (index + 1));
+                due = next;
+            }
+            assert_eq!(queue.remaining(), 0);
+            assert_eq!(queue.advance(due, due), None);
+            assert_eq!(due, start + step * (multiplier - 1));
+        }
+        let mut late = super::ExtraPresents::new(2, Duration::from_millis(36), false);
+        assert_eq!(late.advance(start, start + Duration::from_millis(10)), None);
+        assert_eq!(late.remaining(), 1);
+    }
 
     #[test]
     fn resize_requires_both_owners_before_any_commit() {

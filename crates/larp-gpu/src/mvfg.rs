@@ -63,6 +63,21 @@ const F_DEPTH_INVERTED: u32 = 1;
 const F_HDR: u32 = 2;
 const F_SHOW_B: u32 = 4;
 
+pub(crate) fn grappa_v2() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("GRAPPA_MVFG2").as_deref() == Ok("1"))
+}
+
+pub(crate) fn grappa_v21() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| grappa_v2() && std::env::var("GRAPPA_MVFG21").as_deref() == Ok("1"))
+}
+
+pub(crate) fn grappa_v22() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| grappa_v21() && std::env::var("GRAPPA_MVFG22").as_deref() == Ok("1"))
+}
+
 /// The rules turned off for comparing, as the shader's flag bits: `LARP_MVFG_OFF`, names separated by commas
 /// (nogap, noedge, noshade, nocore, noboth, nofringe), and `mvflip` for vectors that point the other way.
 fn switches() -> u32 {
@@ -103,7 +118,7 @@ struct Constants {
     flags: u32,
     near: f32,
     far: f32,
-    pad: u32,
+    turn: f32,
 }
 const _: () = assert!(size_of::<Constants>() == CONSTANTS as usize * 4);
 
@@ -125,6 +140,7 @@ pub(crate) struct Frame<'a> {
     pub planes: [f32; 2],
     pub depth_inverted: bool,
     pub reset: bool,
+    pub turn: f32,
 }
 
 /// The root signature, the pipelines and the heap, made once for the run.
@@ -217,7 +233,10 @@ impl Shared {
         let started = std::time::Instant::now();
         let mut pipelines = Vec::with_capacity(PASSES);
         for pass in 0..PASSES {
-            let source = format!("#define PASS {pass}\n{SOURCE}");
+            let v2 = u32::from(grappa_v2());
+            let v21 = u32::from(grappa_v21());
+            let v23 = u32::from(grappa_v22() && std::env::var("GRAPPA_MVFG23").as_deref() == Ok("1"));
+            let source = format!("#define PASS {pass}\n#define GRAPPA_V2 {v2}\n#define GRAPPA_V21 {v21}\n#define GRAPPA_V23 {v23}\n{SOURCE}");
             let code = crate::host::compile(&source, windows::core::s!("main"), windows::core::s!("cs_5_1"))
                 .map_err(|e| format!("its pass {pass} did not compile ({e})"))?;
             // SAFETY: the description points at the live code and root signature through the call.
@@ -392,7 +411,8 @@ impl Context {
 
     /// Records the generation of `f.outputs.len()` frames between the frame before and `f`'s picture on `list`,
     /// at even steps; Err: what failed.
-    pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
+    /// True if the intermediate image is a repeat (invalid or reset history).
+    pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<bool, String> {
         let host = crate::host::host().ok_or("no host device")?;
         let device = &host.device;
         let shared = shared(device)?;
@@ -404,7 +424,7 @@ impl Context {
         }
         let count = f.outputs.len().min(MOST as usize);
         if count == 0 {
-            return Ok(());
+            return Ok(true);
         }
         let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
         // Our copies of the frame's depth and motion vectors for the next generation: like the inputs, made again
@@ -455,7 +475,7 @@ impl Context {
             flags,
             near: f.planes[0],
             far: f.planes[1],
-            pad: 0,
+            turn: f.turn,
         };
 
         // The tables: one per generated frame, alike but for the output.
@@ -579,7 +599,7 @@ impl Context {
         history.render = f.render;
         history.vectors_scale = f.vectors_scale;
         history.valid = true;
-        Ok(())
+        Ok(show_b)
     }
 }
 

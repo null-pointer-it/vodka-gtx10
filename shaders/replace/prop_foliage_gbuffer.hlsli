@@ -136,7 +136,15 @@ PSOutput main(PSInput inp)
     // Sample albedo texture (SamplerDescriptorHeap[82]) before Kill #1.
     Texture2D<float4> albedoTex = ResourceDescriptorHeap[albedoSlot];
     SamplerState sampAlbedo = SamplerDescriptorHeap[82];
+#ifdef GRAPPA_LEAF_DISTANCE
+    // Reciprocal clip W. Taper the existing cutout without temporal noise.
+    float coverage = smoothstep(1.0, 1.5, abs(inp.svPos.w) * GRAPPA_LEAF_DISTANCE);
+    float4 albedo = albedoTex.SampleBias(sampAlbedo, uv, GRAPPA_LEAF_BIAS);
+    if (coverage <= 0.0) discard;
+    albedo.a *= coverage;
+#else
     float4 albedo = albedoTex.Sample(sampAlbedo, uv);
+#endif
 
     // Open material CBV (table C + 0x000) and check Kill #1 (grazing-angle / alpha cutoff).
     uint cbCBase;
@@ -382,8 +390,13 @@ PSOutput main(PSInput inp)
     SamplerState sampNorm = SamplerDescriptorHeap[75];
     SamplerState sampSpec = SamplerDescriptorHeap[67];
 
+#ifdef GRAPPA_LEAF_DISTANCE
+    float2 normRG = normTex.SampleBias(sampNorm, uv, GRAPPA_LEAF_BIAS).xy;
+    float4 specSample = specTex.SampleBias(sampSpec, uv, GRAPPA_LEAF_BIAS);
+#else
     float2 normRG = normTex.Sample(sampNorm, uv).xy;
     float4 specSample = specTex.Sample(sampSpec, uv);
+#endif
 
     // Material constants from cbC.
     float2 c20 = asfloat(cbC.Load2(min(cbCBase + 32u, RAW_MAX_OFFSET)));  // 0x20: tintStrength, lumaScale

@@ -23,7 +23,7 @@ cbuffer Constants : register(b0)
     uint flags;
     float nearp;    // the near and far plane distances
     float farp;
-    uint pad0;
+    float turn;
 };
 
 // flags
@@ -141,7 +141,14 @@ void splat(float2 pos, uint key, float4 v)
     const int2 f = int2(floor(pos));
     for (int j = 0; j < 4; ++j)
     {
-        const int2 q = f + int2(j & 1, j >> 1);
+        const int2 tap = int2(j & 1, j >> 1);
+#if GRAPPA_V2
+        // Don't let a foreground vector claim a neighbouring pixel with
+        // nearly zero support. Use the same footprint for keys and writes.
+        if (any(abs(float2(tap) - frac(pos)) > 0.88))
+            continue;
+#endif
+        const int2 q = f + tap;
         if (q.x < 0 || q.y < 0 || q.x >= int(rsz.x) || q.y >= int(rsz.y))
             continue;
         const uint i = uint(q.y) * rsz.x + uint(q.x);
@@ -368,8 +375,19 @@ bool near_edge(bool inA_, int2 q, float zP)
         // a car's bumper and the road under it are almost equally far: compare A's own motion there too
         if (visA && visB0)
         {
+#if GRAPPA_V2
+            // Compare in output pixels. A road sample can pass the depth
+            // test beside a moving bumper but disagree strongly in motion.
+            const float speed = length(m);
+            const float lim_m = max(3.0, min(18.0, speed * 0.38 + 2.0));
+            const float residual = length(mA_land * scA - m);
+            softA = 1.0 - smoothstep(lim_m, lim_m * 2.0, residual);
+            // During a turn favour B only where the two depths disagree.
+            softA *= 1.0 - turn * 0.75 * saturate((zA - zP - 0.15) / max(0.5, zP * 0.16));
+#else
             const float lim_m = max(4.0, 0.6 * length(v.xy));
             softA = 1.0 - saturate((length(mA_land - v.xy) - lim_m) / (0.5 * lim_m));
+#endif
         }
     }
     const float dA0 = rzA(int2(float2(p) / scA));
@@ -383,11 +401,20 @@ bool near_edge(bool inA_, int2 q, float zP)
         const bool eB = near_edge(false, int2(qB / sc), zE);
         if (eA && !eB)
             visA = false;
-        else if (eB && !eA)
+        else if (eB && !eA
+#if GRAPPA_V2
+                 && softA > 0.5
+#endif
+        )
             visB = false;
     }
     // near the edge of the frame a sample fades out, so the line where one frame stops having the scene does not show
+#if GRAPPA_V2
+    // Scale the fade with the projected footprint, not a fixed 200 px band.
+    const float few = clamp(12.0 + (0.5 + 0.5 * turn) * max(abs(m.x), abs(m.y)), 12.0, 160.0);
+#else
     const float few = (flags & F_NOCORE) == 0u ? 200.0 : 48.0;
+#endif
     const float fA = saturate(min(min(qA.x, lim.x - qA.x), min(qA.y, lim.y - qA.y)) / few);
     const float fB = saturate(min(min(qB.x, lim.x - qB.x), min(qB.y, lim.y - qB.y)) / few);
     const float shA = visA ? (1.0 - t) * softA * max(fA, 0.02) : 0.0;
@@ -397,8 +424,22 @@ bool near_edge(bool inA_, int2 q, float zP)
     const float wA = (shA + shB) > 0.0 ? shA / (shA + shB) : wNone;
     float4 o = cA * wA + cB * (1.0 - wA);
     const float4 a0 = fetch(frameA, p), b0 = fetch(frameB, p);
+#if GRAPPA_V2
+    // When neither projection exists, clamping the two lookups stretches
+    // the outermost texels. Keep the current unwarped sample instead.
+    if (!inA && !inB)
+        o = b0;
+#endif
     const float3 dd = abs(a0.rgb - b0.rgb);
     const float du = max(dd.r, max(dd.g, dd.b));
+#if GRAPPA_V21
+    // At the lower edge a projected road texel can leave the viewport.
+    // Never use the clamped last row to reconstruct a missing surface.
+    // Scale the guard by vertical motion, independently of camera yaw.
+    const float bottom = lim.y - c.y;
+    const float reach = clamp(0.5 * abs(m.y) + 10.0, 10.0, lim.y * 0.18);
+    const float lower = 1.0 - smoothstep(0.0, reach, bottom);
+#endif
     // Shading that stays in place on screen while the ground under it moves (the car's shadow, its contact strip): the
     // title's motion is the ground's, so the warp carries lit road into the shadow and the dark strip down the road.
     // Where only one frame gives the sample, or the two disagree, and the same place is about equally bright in both
@@ -449,7 +490,11 @@ bool near_edge(bool inA_, int2 q, float zP)
     // B's part is past the frame edge and A, where the sample lands, shows something that stands still on screen (the
     // car): neither frame has this place, so the same place in both
     if (offB && inA && length(mA_land) * sc.x < 24.0 && length(mA_land - v.xy) > 0.6 * length(v.xy))
+#if GRAPPA_V2
+        o = lerp(a0 * (1.0 - t) + b0 * t, b0, smoothstep(8.0, 40.0, du));
+#else
         o = a0 * (1.0 - t) + b0 * t;
+#endif
     // a thin near thing (a pole, a wire) passing between its places in A and B: both frames show the far background
     const float z0 = min(meters(dA0), meters(rzB(r)));
     const bool thin = visA && visB && z0 > 15.0 && meters(v.z) < z0 * 0.9;
@@ -478,6 +523,65 @@ bool near_edge(bool inA_, int2 q, float zP)
         if (du < 0.25 * dw && du < 24.0 && dw > 48.0)
             o = a0 * (1.0 - t) + b0 * t;
     }
+#if GRAPPA_V21
+    if (bottom < reach && !text_here && !thin)
+    {
+        // Prefer a supported projection. For uncovered pixels with no
+        // reliable motion, fall back locally to the newest real picture.
+        const float safeY = lim.y - 0.5;
+        const bool goodA = visA && qA.y <= safeY;
+        const bool goodB = visB && qB.y <= safeY;
+        if (!goodA || !goodB)
+        {
+            const float err = length(mA_land * scA - m);
+            const float tol = 3.0 + 0.22 * length(m);
+            const float trusted = goodA ? 1.0 - smoothstep(tol, 2.0 * tol, err) : 0.0;
+            const float4 safe = goodB ? cB : lerp(b0, cA, trusted);
+            const float clipped = saturate(max(qA.y, qB.y) - safeY);
+            o = lerp(o, safe, max(lower, clipped));
+        }
+    }
+#endif
+#if GRAPPA_V23
+    // Keep the frame boundary in screen space. A motion-dependent band
+    // changes height across columns and can itself appear tilted. Both
+    // warped coordinates may be valid even when they pull the border inward.
+    const float rim = bottom / lim.y;
+    if (rim < 0.18 && !text_here)
+    {
+        const float3 luma = float3(0.2126, 0.7152, 0.0722);
+        const float ya = dot(a0.rgb, luma);
+        const float yb = dot(b0.rgb, luma);
+        const float yw = dot(o.rgb, luma);
+        const float dark = 1.0 - smoothstep(36.0, 100.0, min(max(ya, yb), yw));
+        const float stable = 1.0 - smoothstep(5.0, 25.0, du);
+        // Protect against both a bright intrusion and a displaced dark strip.
+        // Don't freeze moving detail where the real pictures disagree.
+        const float outside = max(min(ya, yb) - yw, yw - max(ya, yb));
+        const float mismatch = smoothstep(2.0, 15.0, outside);
+        const float band = 1.0 - smoothstep(0.015, 0.18, rim);
+        const float guard = dark * band * max(stable, mismatch * (thin ? 0.0 : 1.0));
+        const float3 fixedUV = lerp(b0.rgb, lerp(a0.rgb, b0.rgb, t), stable);
+        o.rgb = lerp(o.rgb, fixedUV, guard);
+    }
+#endif
+#if GRAPPA_V23
+    // A reprojection can pull a bright or dark outlier into an area
+    // whose real endpoints agree. Limit only the excess luminance,
+    // leaving motion, thin geometry, HUD and real exposure changes alone.
+    if (!thin && !text_here && du < 14.0)
+    {
+        const float3 weights = float3(0.2126, 0.7152, 0.0722);
+        const float aY = dot(a0.rgb, weights), bY = dot(b0.rgb, weights);
+        const float y = dot(o.rgb, weights);
+        const float dy = max(min(aY, bY) - y, y - max(aY, bY));
+        const float confidence = 1.0 - smoothstep(3.0, 14.0, du);
+        const float disagreement = abs(dot(cA.rgb - cB.rgb, weights));
+        const float risk = (!visA || !visB || hole) ? 1.0 : smoothstep(6.0, 32.0, disagreement);
+        const float limit = confidence * risk * smoothstep(5.0, 32.0, dy);
+        o.rgb = lerp(o.rgb, lerp(a0.rgb, b0.rgb, t), limit);
+    }
+#endif
     outImg[p] = out_of(o.rgb, b0.a);
 }
 #elif PASS == 7 // ---------------- interface: the title's interface over a generated frame ----------------

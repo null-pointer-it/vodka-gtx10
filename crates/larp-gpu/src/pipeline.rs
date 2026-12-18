@@ -1048,30 +1048,51 @@ pub(crate) fn set_live_skips(value: &str) {
 /// GTX 10: the foliage programs (`LARP_FOLIAGE_PIPELINES`, put there by `Play-GTX10.cmd`), left out
 /// while the F10 option `foliage` is off (read at the start: switching it while the title draws hung the card).
 static FOLIAGE: OnceLock<Vec<String>> = OnceLock::new();
-static FOLIAGE_DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LEAF_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-fn foliage_hashes() -> &'static [String] {
-    FOLIAGE.get_or_init(|| parse_skip_hashes(&std::env::var("LARP_FOLIAGE_PIPELINES").unwrap_or_default()))
+// Only the PropFoliageDeferred and PropFoliageSkinDeferred mesh programs.
+// The old GTX 10 list also contains unrelated fire, trail and shadow passes.
+fn legacy_skip(hash: &str, leaves: bool) -> bool {
+    match hash {
+        // HeatHaze uses the separate postfx strip, which preserves the atmosphere.
+        "731a39171b568298" => false,
+        "d9b6b0349db3f236" | "adc5c689b0552cc2" | "89a622617919c92a" | "2261729d62078bd2" => !leaves,
+        _ => true,
+    }
 }
 
-/// The F10 option `foliage`: draws (`true`) or leaves out the foliage programs.
-pub fn ask_foliage(drawn: bool) {
-    let n = foliage_hashes().len();
-    let was = FOLIAGE_DRAWN.swap(drawn, std::sync::atomic::Ordering::Relaxed);
-    if was != drawn {
-        tracing::info!(drawn, programs = n, "foliage (tree leaves, trails, heat haze): changed");
-    }
+fn foliage_hashes() -> &'static [String] {
+    FOLIAGE.get_or_init(|| {
+        let leaves = leaf_quality() != "off";
+        let mut hashes = parse_skip_hashes(&std::env::var("LARP_FOLIAGE_PIPELINES").unwrap_or_default());
+        hashes.retain(|hash| legacy_skip(hash, leaves));
+        hashes
+    })
+}
+
+pub fn ask_foliage(level: u8) {
+    LEAF_LEVEL.store(level.min(4), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn leaf_quality() -> &'static str {
+    ["off", "low", "medium", "high", "ultra"][LEAF_LEVEL.load(std::sync::atomic::Ordering::Relaxed) as usize]
 }
 
 /// What the option `foliage` does now, for the menu.
 pub fn foliage_status() -> String {
-    let n = foliage_hashes().len();
-    if n == 0 {
-        "no foliage programs listed (LARP_FOLIAGE_PIPELINES)".to_owned()
-    } else if FOLIAGE_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
-        format!("drawn ({n} programs)")
-    } else {
-        format!("left out ({n} programs)")
+    leaf_quality().to_owned()
+}
+
+#[test]
+fn leaf_selection_is_independent_of_heat_fire_shadows_and_trails() {
+    for leaves in [false, true] {
+        assert!(!legacy_skip("731a39171b568298", leaves));
+        for hash in ["42b6510162772158", "0689ff63c4110813", "e4bb2bfc0f37588a"] {
+            assert!(legacy_skip(hash, leaves));
+        }
+        for hash in ["d9b6b0349db3f236", "adc5c689b0552cc2", "89a622617919c92a", "2261729d62078bd2"] {
+            assert_eq!(legacy_skip(hash, leaves), !leaves);
+        }
     }
 }
 
@@ -1110,7 +1131,7 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
             return Some(shader.hash.as_str());
         }
     }
-    if !FOLIAGE_DRAWN.load(std::sync::atomic::Ordering::Relaxed) {
+    {
         let foliage = foliage_hashes();
         if !foliage.is_empty() {
             if let Some(shader) = shaders.iter().find(|shader| foliage.contains(&shader.hash)) {

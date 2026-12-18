@@ -13,7 +13,13 @@ if not exist "%VODKA_ROOT%\config-gtx10.cmd" call :setup || exit /b 1
 call "%VODKA_ROOT%\config-gtx10.cmd"
 set "LARP_GAME_EXE=%GTX10_GAME%\game_scarlett_master.exe"
 if not exist "%LARP_GAME_EXE%" ( echo Game not found: "%LARP_GAME_EXE%". Delete config-gtx10.cmd and start again. & pause & exit /b 1 )
-if not exist "%VODKA_ROOT%\vodka.exe" ( echo vodka.exe not found: put this file beside it. & pause & exit /b 1 )
+set "GRAPPA_EXE=vodka.exe"
+if "%GRAPPA_MVFG2%"=="1" set "GRAPPA_EXE=grappa-mvfg2.exe"
+if "%GRAPPA_MVFG2%"=="1" if "%GRAPPA_MVFG21%"=="1" set "GRAPPA_EXE=grappa-mvfg21.exe"
+if "%GRAPPA_EXE%"=="grappa-mvfg21.exe" if "%GRAPPA_MVFG22%"=="1" set "GRAPPA_EXE=grappa-mvfg22.exe"
+if "%GRAPPA_EXE%"=="grappa-mvfg22.exe" if "%GRAPPA_GEOMETRY_V4%"=="1" set "GRAPPA_EXE=grappa-geometry4.exe"
+if "%GRAPPA_EXE%"=="grappa-geometry4.exe" if "%GRAPPA_GEOMETRY_V5%"=="1" set "GRAPPA_EXE=grappa-geometry5.exe"
+if not exist "%VODKA_ROOT%\%GRAPPA_EXE%" ( echo %GRAPPA_EXE% not found. & pause & exit /b 1 )
 if not exist "%VODKA_ROOT%\d3d12.dll" ( echo d3d12.dll ^(the mesh shader patch^) not found beside vodka.exe: without it a GTX 10 draws no world. & pause & exit /b 1 )
 if not exist "%VODKA_ROOT%\meshemu\tools\meshemu-conv.exe" ( echo meshemu\tools\meshemu-conv.exe not found: the mesh shader patch cannot convert shaders. & pause & exit /b 1 )
 if not exist "%VODKA_ROOT%\D3D12\D3D12Core.dll" ( echo The DirectX 12 runtime is missing: run this once in this folder, then start again: & echo   powershell -ExecutionPolicy Bypass -Command "& .\scripts\get-runtimes.ps1 -Components D3D12,FSR" & pause & exit /b 1 )
@@ -73,7 +79,7 @@ if not exist "%VODKA_ROOT%\logs" mkdir "%VODKA_ROOT%\logs"
 rem Mesh pairs seen in earlier runs converted to the fast "corner" path (a few seconds).
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%VODKA_ROOT%\meshemu-corner-maj.ps1"
 pushd "%VODKA_ROOT%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path $env:VODKA_ROOT ('logs\vodka-gtx10-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:VODKA_ROOT 'vodka.exe') run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | ForEach-Object -Begin { $w = New-Object IO.StreamWriter($log, $false, (New-Object Text.UTF8Encoding($false))); $w.AutoFlush = $true } -Process { $s = [string]$_; $w.WriteLine($s); $s } -End { $w.Close() }; exit $LASTEXITCODE"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path $env:VODKA_ROOT ('logs\vodka-gtx10-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:VODKA_ROOT $env:GRAPPA_EXE) run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | ForEach-Object -Begin { $w = New-Object IO.StreamWriter($log, $false, (New-Object Text.UTF8Encoding($false))); $w.AutoFlush = $true } -Process { $s = [string]$_; $w.WriteLine($s); $s } -End { $w.Close() }; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
 if not "%RC%"=="0" pause

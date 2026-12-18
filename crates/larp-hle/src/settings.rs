@@ -177,6 +177,7 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
+    let value = if s.target == Target::Foliage && value.eq_ignore_ascii_case("on") { "ultra" } else { value };
     if s.is_default_value(value) {
         return Some(None);
     }
@@ -278,7 +279,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr | Target::Foliage => {
+        Target::Foliage => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" => Some(1.0),
+            "false" | "no" => Some(0.0),
+            v => parse(s, v).flatten().map(|i| s.choices[i].value),
+        },
+        Target::RayReconstruction | Target::ScreenEffect(_) | Target::Hdr => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -368,7 +374,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::HdrPaperWhite => larp_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
-        Target::Foliage => larp_gpu::pipeline::ask_foliage(value.is_some_and(|v| v >= 0.5)),
+        Target::Foliage => larp_gpu::pipeline::ask_foliage((value.unwrap_or(0.0) * 4.0).round() as u8),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::PanelScale => larp_gpu::overlay::ask_panel_scale((value.unwrap_or(1.0) * 100.0).round() as u32),
         Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
@@ -495,7 +501,7 @@ pub fn prepare_screen_effects(path: &Path) {
     });
     let file = file::File::parse(text.as_deref().unwrap_or_default());
     for o in options(path, &file) {
-        if matches!(o.def.target, Target::ScreenEffect(_)) {
+        if matches!(o.def.target, Target::ScreenEffect(_) | Target::Foliage) {
             ours(o.def.target, o.written());
         }
     }
@@ -1568,6 +1574,16 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaf_levels_and_legacy_on() {
+        let def = SETTINGS.iter().find(|d| d.target == Target::Foliage).unwrap();
+        for (i, label) in ["off", "low", "medium", "high", "ultra"].iter().enumerate() {
+            assert_eq!(parse(def, label), Some(Some(i)));
+            assert_eq!(def.choices[i].value, i as f64 / 4.0);
+        }
+        assert_eq!(parse(def, "On"), parse(def, "ultra"));
+    }
 
     #[test]
     fn upscaler_mode_keeps_auto_distinct_from_every_explicit_choice() {

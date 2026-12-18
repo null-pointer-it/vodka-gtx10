@@ -2021,6 +2021,8 @@ pub(crate) const HITCH_PREP: usize = 2;
 pub(crate) const HITCH_PRE_PREP: usize = 3;
 pub(crate) const HITCH_GPU_WAIT: usize = 4;
 pub(crate) const HITCH_THIN_WAIT: usize = 5;
+pub(crate) static G4_INLINE_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) static G4_SLEEP_US: AtomicU64 = AtomicU64::new(0);
 pub(crate) const HITCH_REFLEX: usize = 6;
 pub(crate) const HITCH_FRAME_WAIT: usize = 7;
 pub(crate) const HITCH_HEAPFEED: usize = 8;
@@ -17376,6 +17378,13 @@ impl Meter {
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
+        // Reuse the existing CPU samples. No timestamps or waits on the GPU.
+        static MVFG_COST: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+        if crate::mvfg::grappa_v22() {
+            for (counter, index) in MVFG_COST.iter().zip([HITCH_THIN_WAIT, HITCH_PREP, HITCH_DLSSFG, HITCH_GPU_WAIT]) {
+                counter.fetch_add(h_us[index], Ordering::Relaxed);
+            }
+        }
         #[cfg(feature = "diagnostics")]
         let fence_waits = crate::fence::waits::drain();
         let drawn_now = crate::draw::drawn();
@@ -17449,8 +17458,18 @@ impl Meter {
         let drawn = crate::draw::drawn();
         let frames = f64::from(self.frames);
         let fps = frames / elapsed.as_secs_f64();
+        #[cfg(not(feature = "diagnostics"))]
+        crate::dlssfg::report_mvfg(elapsed.as_secs_f64(), frames);
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
+        if crate::mvfg::grappa_v22() {
+            let [lists_ms, prep_ms, fg_cpu_ms, gpu_wait_ms] =
+                MVFG_COST.each_ref().map(|v| v.swap(0, Ordering::Relaxed) as f64 / (1000.0 * frames));
+            let g4_inline_ms = G4_INLINE_US.swap(0, Ordering::Relaxed) as f64 / (1000.0 * frames);
+            let g4_sleep_ms = G4_SLEEP_US.swap(0, Ordering::Relaxed) as f64 / (1000.0 * frames);
+            tracing::info!(fps, ms, draws, lists_ms, prep_ms, fg_cpu_ms, gpu_wait_ms, g4_inline_ms, g4_sleep_ms,
+                "GRAPPA MVFG22: CPU timings per title frame (can overlap)");
+        }
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let [cpu, gpu] = [0, 1].map(|i| {

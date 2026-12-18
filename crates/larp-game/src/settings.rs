@@ -89,8 +89,7 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`).
     TrafficDensity,
-    /// GTX 10: the tree and palm leaves, trails and heat haze listed in
-    /// `LARP_FOLIAGE_PIPELINES` (`larp_gpu::pipeline::ask_foliage`): 0 left out, 1 drawn.
+    /// GTX 10 tree and palm foliage. The legacy On value is full quality.
     Foliage,
     /// F9 performance overlay size relative to the monitor's text scale.
     PanelScale,
@@ -852,10 +851,10 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "foliage",
         page: Page::Picture,
-        label: "Tree leaves and heat haze",
-        about: "GTX 10: draws the tree and palm leaves, trails and heat haze (the heaviest programs on these cards; about 1.5 fps on a GTX 1080 Ti, more on slower cards).",
+        label: "Tree leaves",
+        about: "Leaf detail and distance. Ultra uses the original foliage shaders. Heat haze is independent. Restart to apply.",
         target: Target::Foliage,
-        choices: SWITCH,
+        choices: &[c("off", 0.0), c("low", 0.25), c("medium", 0.5), c("high", 0.75), c("ultra", 1.0)],
         when: When::Start("switching them while the title draws hung the card (GTX 1080 Ti)"),
         env: Some("LARP_FOLIAGE"),
     },

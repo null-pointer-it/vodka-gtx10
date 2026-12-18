@@ -49,6 +49,15 @@ fn env_set(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| !v.is_empty())
 }
 
+// GRAPPA uses the compiled DXIL. Keep explicit disasm requests and failure
+// diagnostics independent of the optional cache-side text copies.
+fn write_cache_ir(path: &Path, text: &str) -> ir::R<()> {
+    if std::env::var("GRAPPA_COMPACT_CACHE").as_deref() == Ok("1") {
+        return Ok(());
+    }
+    write(path, text)
+}
+
 /// Assemble with the error text shaped like dxasm.exe's ("dxasm failed:" + its stderr), as convert.py logs it.
 fn assemble(dxc: &Dxc, ll: &str) -> ir::R<Vec<u8>> {
     dxc.assemble(ll).map_err(|e| ConvertError(format!("dxasm failed:\n{e}")))
@@ -100,7 +109,7 @@ fn convert_pair(dxc: &Dxc, dump: &Path, cache: &Path, ms: &str, ps: &str) -> ir:
     if why.is_none() {
         let attempt = || -> ir::R<Vec<u8>> {
             let vs_ll = ir::convert_ms_to_vs(&ms_ll)?;
-            write(&cache.join(format!("{pair}.vs10.ll")), &vs_ll)?;
+            write_cache_ir(&cache.join(format!("{pair}.vs10.ll")), &vs_ll)?;
             let vs = assemble(dxc, &vs_ll)?;
             if let Some(ps_ll) = &ps_ll {
                 let problems = ir::check_linkage(&disassemble(dxc, &vs)?, ps_ll);
@@ -119,7 +128,7 @@ fn convert_pair(dxc: &Dxc, dump: &Path, cache: &Path, ms: &str, ps: &str) -> ir:
     let taken = vs_mode && !ir::divergent_wave_reads(&ms_ll).is_empty();
 
     let (cs_ll, meta, outputs) = ir::convert_ms(&ms_ll, ps_inputs.as_deref(), vs_mode)?;
-    write(&cache.join(format!("{pair}.cs10.ll")), &cs_ll)?;
+    write_cache_ir(&cache.join(format!("{pair}.cs10.ll")), &cs_ll)?;
     write(&cache.join(format!("{pair}.cs10.dxil")), assemble(dxc, &cs_ll)?)?;
 
     if !vs_mode {
@@ -133,7 +142,7 @@ fn convert_pair(dxc: &Dxc, dump: &Path, cache: &Path, ms: &str, ps: &str) -> ir:
             if !ir::check_linkage(&vs_ll, ps_ll).is_empty() {
                 // DXC packed the outputs its own way: put each where the pixel shader reads it.
                 let repacked = ir::repack_vs_outputs(&vs_ll, ps_ll)?;
-                write(&cache.join(format!("{pair}.vs10.ll")), &repacked)?;
+                write_cache_ir(&cache.join(format!("{pair}.vs10.ll")), &repacked)?;
                 vs = assemble(dxc, &repacked)?;
                 let problems = ir::check_linkage(&disassemble(dxc, &vs)?, ps_ll);
                 if !problems.is_empty() {
@@ -388,7 +397,7 @@ fn all_main(dump: &Path, out: &Path, jobs: usize, limit: usize) -> Result<(), St
 /// --lower16 also removes barycentrics: the proxy sends every shader the GPU rejects for either feature here.
 fn lower16(dxc: &Dxc, container: &[u8], dst: &Path) -> ir::R<()> {
     let ll = ir::lower_native16(&ir::remove_barycentrics(&disassemble(dxc, container)?)?)?;
-    write(&with_ext(dst, ".ll"), &ll)?;
+    write_cache_ir(&with_ext(dst, ".ll"), &ll)?;
     let tmp = with_ext(dst, ".tmp");
     write(&tmp, assemble(dxc, &ll)?)?;
     fs::rename(&tmp, dst).map_err(err)

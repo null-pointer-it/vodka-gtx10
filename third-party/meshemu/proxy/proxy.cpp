@@ -23,6 +23,7 @@
 
 #include <share.h>  // _SH_DENYWR (MinGW)
 #include "nullvs.h"
+#include "grappa_cache.h"
 
 // ---------------------------------------------------------------------------------------------
 // Export forwarding
@@ -614,8 +615,22 @@ static bool GeometryV2() {
     return enabled;
 }
 
+static bool GeometryIndirect() {
+    static const bool enabled = GeometryV2() && GetEnvironmentVariableW(L"GRAPPA_INDIRECT", nullptr, 0) != 0;
+    return enabled;
+}
+
 static EmuPso* FindEmu(ID3D12PipelineState* pso) {
     if (!pso) return nullptr;
+    if (GeometryIndirect()) {
+        static thread_local GrappaCache<ID3D12PipelineState*, EmuPso*, 256> cache;
+        return cache.get(pso, g_meshGeneration, [&](uint64_t& version) {
+            std::shared_lock<std::shared_mutex> lk(g_psoMu);
+            version = g_meshGeneration.load(std::memory_order_relaxed);
+            auto it = g_emuPso.find(pso);
+            return it == g_emuPso.end() ? nullptr : it->second;
+        });
+    }
     // Meshemu_Corner and ExecuteIndirect often query the same PSO back to back.
     // Cache the mapping only. Corner readiness can change asynchronously.
     struct LastMesh { ID3D12PipelineState* key; EmuPso* value; uint64_t generation; };
@@ -694,11 +709,17 @@ struct GrappaBinding {
     int label;
     bool skip, depth;
     ID3D12PipelineState* variant;  // owned by the original PSO's private data
+    EmuPso* mesh;
 };
+static std::atomic<uint64_t> g_bindingGeneration{1};
 static std::unordered_map<ID3D12PipelineState*, GrappaBinding> g_bindings;
+static bool GrappaCompute2() {
+    static const bool enabled = GeometryIndirect() && GetEnvironmentVariableW(L"GRAPPA_COMPUTE2", nullptr, 0) != 0;
+    return enabled;
+}
 static bool GrappaEnabled() {
     static const bool enabled = GetEnvironmentVariableW(L"GRAPPA_VARIANTS", nullptr, 0) != 0;
-    return enabled;
+    return enabled || GrappaCompute2();
 }
 
 static std::unordered_map<std::string, int> g_labelIdx;
@@ -1004,11 +1025,18 @@ static ID3D12PipelineState* GrappaVariant(ID3D12PipelineState* original, ID3D12R
                                           const std::string& id) {
     if (!root || !GrappaEnabled()) return nullptr;
     const char* expected = nullptr;
-    if (id == "11b4a5daa3929fa6cdf7087b4d2bfeb7") expected = "28711545250dbdc0c361b8825179c56f";
+    if (GrappaCompute2()) {
+        if (id == "c09438e2349a74de155a45f2edcca1d1") expected = "700f80cd7107b6ee487c7f11aaf00d46";
+        else if (id == "9ede5171ad7a4a7259c571441542e9f7") expected = "3af56d3e0dde276e7007a80a230bd9dc";
+        else if (id == "200653091362c667512e064754f5f953") expected = "83b345ca901104895f17ce52b04c9828";
+        else return nullptr;
+    }
+    else if (id == "11b4a5daa3929fa6cdf7087b4d2bfeb7") expected = "28711545250dbdc0c361b8825179c56f";
     else if (id == "c09438e2349a74de155a45f2edcca1d1") expected = "31ae9436d7233ebbaabaa2fdd3688ae0";
     else return nullptr;
     std::vector<char> bytes;
-    if (!ReadFileBytes(g_dir + L"grappa\\" + Widen(id) + L".dxil", bytes) ||
+    const auto folder = GrappaCompute2() ? L"compute2\\" : L"grappa\\";
+    if (!ReadFileBytes(g_dir + folder + Widen(id) + L".dxil", bytes) ||
         ShaderId({bytes.data(), bytes.size()}) != expected) {
         Log("GRAPPA: missing or mismatched variant %s, keeping original", id.c_str());
         return nullptr;
@@ -1031,7 +1059,7 @@ static ID3D12PipelineState* GrappaVariant(ID3D12PipelineState* original, ID3D12R
 }
 
 static void RegisterPso(void* obj, const char* kind, const D3D12_SHADER_BYTECODE* a, const D3D12_SHADER_BYTECODE* b,
-                        ID3D12RootSignature* root = nullptr) {
+                        ID3D12RootSignature* root = nullptr, EmuPso* mesh = nullptr) {
     if (!obj) return;
     std::call_once(g_skipOnce, LoadSkipList);
     if (!GrappaEnabled() && !g_gpWanted.load() && !g_skipOn.load() && !g_dumpOn.load()) return;
@@ -1061,7 +1089,8 @@ static void RegisterPso(void* obj, const char* kind, const D3D12_SHADER_BYTECODE
     if (variant) label += " GRAPPA";
     {
         std::unique_lock<std::shared_mutex> lk(g_lblMu);
-        g_bindings[pso] = {LabelIndex(label), skip, depth, variant};
+        g_bindings[pso] = {LabelIndex(label), skip, depth, variant, mesh};
+        g_bindingGeneration.fetch_add(1, std::memory_order_release);
     }
     if (skip) LOG_N(300, "skip list: pipeline %s is skipped", label.c_str());
     pso->Release();
@@ -1077,15 +1106,22 @@ static void RegisterStream(void* obj, const StreamView& sv) {
     else RegisterPso(obj, "gfx", sv.shader(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS), sv.shader(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS));
 }
 
-static ID3D12PipelineState* PsoInfo(ID3D12PipelineState* pso, int* label, bool* skip, bool* depth) {
+static ID3D12PipelineState* PsoInfo(ID3D12PipelineState* pso, int* label, bool* skip, bool* depth,
+                                    EmuPso** mesh = nullptr) {
     *label = -1;
     *skip = false;
     *depth = false;
     if (!pso || (!GrappaEnabled() && !g_gpWanted.load() && !g_skipOn.load())) return pso;
-    std::shared_lock<std::shared_mutex> lk(g_lblMu);
-    auto it = g_bindings.find(pso);
-    if (it == g_bindings.end()) return pso;
-    const auto& binding = it->second;
+    auto lookup = [&](uint64_t& version) {
+        std::shared_lock<std::shared_mutex> lk(g_lblMu);
+        version = g_bindingGeneration.load(std::memory_order_relaxed);
+        auto it = g_bindings.find(pso);
+        return it == g_bindings.end() ? GrappaBinding{-1, false, false, nullptr, nullptr} : it->second;
+    };
+    static thread_local GrappaCache<ID3D12PipelineState*, GrappaBinding, 256> cache;
+    uint64_t unused;
+    auto binding = GeometryIndirect() ? cache.get(pso, g_bindingGeneration, lookup) : lookup(unused);
+    if (mesh) *mesh = binding.mesh;
     *label = binding.label;
     *skip = binding.skip && g_skipOn.load() && g_listLive.load(std::memory_order_relaxed);
     *depth = binding.depth;
@@ -1374,12 +1410,15 @@ static bool BuildCorner(EmuPso* e, ID3D12Device2* dev) {
     // Match the exact converted vertex program, not a truncated mesh/PS label.
     // Keep originals in memory for immediate fallback if the driver rejects a variant.
     static const bool geometry = GetEnvironmentVariableW(L"GRAPPA_GEOMETRY", nullptr, 0) != 0;
+    static const bool reuse = GetEnvironmentVariableW(L"GRAPPA_GEOMETRY_V3", nullptr, 0) != 0;
     std::vector<char> optimized;
+    std::wstring variantName;
     if (geometry) {
         std::string id = ShaderId({vsBytes.data(), vsBytes.size()});
         if (id.size() == 32) {
             const auto folder = GeometryV2() ? L"geometry2\\" : L"geometry\\";
-            if (!ReadFileBytes(g_dir + folder + Widen(id) + L".dxil", optimized)) optimized.clear();
+            variantName = Widen(id) + L".dxil";
+            if (!ReadFileBytes(g_dir + folder + variantName, optimized)) optimized.clear();
         }
     }
     auto createCorner = [&](const std::vector<char>& code, ID3D12PipelineState** result) {
@@ -1397,7 +1436,17 @@ static bool BuildCorner(EmuPso* e, ID3D12Device2* dev) {
     };
     ID3D12PipelineState* pso = nullptr;
     HRESULT hr = E_FAIL;
-    if (!optimized.empty()) {
+    // V3 only replaces validated position-only V2 programs. Keep the
+    // V2 program, then the original Corner program, as driver fallbacks.
+    if (reuse && GeometryV2() && !optimized.empty() && e->psBytes.empty()) {
+        std::vector<char> shared;
+        if (ReadFileBytes(g_dir + L"geometry3\\" + variantName, shared) && !shared.empty()) {
+            hr = createCorner(shared, &pso);
+            Log("GRAPPA geometry3: %s %s %s (%08x)", e->ms.c_str(), e->ps.c_str(),
+                SUCCEEDED(hr) ? "vertex reuse ready" : "retrying geometry2", hr);
+        }
+    }
+    if (FAILED(hr) && !optimized.empty()) {
         hr = createCorner(optimized, &pso);
         Log("GRAPPA geometry%s: %s %s %s (%08x)", GeometryV2() ? "2" : "", e->ms.c_str(), e->ps.c_str(),
             SUCCEEDED(hr) ? "ready" : "using original", hr);
@@ -1804,7 +1853,7 @@ static HRESULT STDMETHODCALLTYPE Hk_CreatePipelineState(ID3D12Device2* self, con
     LOG_N(400, "mesh PSO ms=%s ps=%s as=%s -> %s%s %08x", e->ms.c_str(), e->ps.c_str(), as.c_str(),
           corner ? "corner" : have ? "emulated" : "null: ", why, hr);
     if (SUCCEEDED(hr) && out && *out) {
-        RegisterPso(*out, "mesh", msBc, psBc);
+        RegisterPso(*out, "mesh", msBc, psBc, nullptr, e);
         ID3D12PipelineState* pso = nullptr;
         if (SUCCEEDED(((IUnknown*)*out)->QueryInterface(IID_PPV_ARGS(&pso)))) {
             std::unique_lock<std::shared_mutex> lk(g_psoMu);
@@ -2091,7 +2140,18 @@ static void STDMETHODCALLTYPE Hk_ClSetPipelineState(List* self, ID3D12PipelineSt
         s->cornerTopo = false;
         ORIG(t_clIASetPrimitiveTopology, self, void(STDMETHODCALLTYPE*)(List*, D3D12_PRIMITIVE_TOPOLOGY))(self, s->topo);
     }
-    s->pso = pso = PsoInfo(pso, &s->label, &s->skip, &s->depthOnly);
+    EmuPso* mesh = nullptr;
+    s->pso = pso = PsoInfo(pso, &s->label, &s->skip, &s->depthOnly, &mesh);
+    // Keep the logical PSO for all fallback/restore paths. Only replace
+    // the placeholder sent to D3D when its exact corner PSO is published.
+    // CornerBind still checks the root signature and triangle topology.
+    if (mesh && GeometryIndirect() && !s->skip && g_corner.load(std::memory_order_relaxed)) {
+        s->emuKnown = true;
+        s->emu = mesh;
+        if (mesh->cornerReady.load(std::memory_order_acquire) && mesh->corner && s->gfx.rs == mesh->rs) {
+            pso = s->cornerBound = mesh->corner;
+        }
+    }
     ORIG(t_clSetPipelineState, self, decltype(&Hk_ClSetPipelineState))(self, pso);
 }
 
@@ -3280,7 +3340,15 @@ static void STDMETHODCALLTYPE Hk_ClExecuteIndirect(List* self, ID3D12CommandSign
     // outcomes; stride zero is a mesh signature with an unsupported layout.
     struct LastSig { ID3D12CommandSignature* sig; uint64_t generation; bool mesh; UINT stride; };
     static thread_local LastSig last{};
-    if (last.sig != sig || last.generation != g_sigGeneration.load(std::memory_order_acquire)) {
+    if (GeometryIndirect()) {
+        static thread_local GrappaCache<ID3D12CommandSignature*, LastSig, 16> signatures;
+        last = signatures.get(sig, g_sigGeneration, [&](uint64_t& version) {
+            std::shared_lock<std::shared_mutex> lk(g_sigMu);
+            version = g_sigGeneration.load(std::memory_order_relaxed);
+            auto it = g_meshSigs.find(sig);
+            return LastSig{sig, version, it != g_meshSigs.end(), it != g_meshSigs.end() ? it->second : 0u};
+        });
+    } else if (last.sig != sig || last.generation != g_sigGeneration.load(std::memory_order_acquire)) {
         std::shared_lock<std::shared_mutex> lk(g_sigMu);
         auto it = g_meshSigs.find(sig);
         last = {sig, g_sigGeneration.load(std::memory_order_relaxed), it != g_meshSigs.end(),
@@ -3491,6 +3559,8 @@ static void HookDevice(void* obj) {
         g_gpWanted = !GetEnvironmentVariableW(L"GRAPPA_NO_PROFILE", nullptr, 0) &&
                      GetFileAttributesW((g_dir + L"gpuprof.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
         std::call_once(g_skipOnce, LoadSkipList);
+        if (GeometryIndirect()) Log("GRAPPA Geometry 2 Indirect: direct corner binding and per-thread caches enabled");
+        if (GrappaCompute2()) Log("GRAPPA Compute 2: integer reuse enabled, legacy variants disabled");
         Log("GPU: shader model %x, native 16-bit ops %d, barycentrics %d, raytracing tier %x, VRS tier %d",
             sm.HighestShaderModel, o4.Native16BitShaderOpsSupported, o3.BarycentricsSupported, o5.RaytracingTier,
             o6.VariableShadingRateTier);
