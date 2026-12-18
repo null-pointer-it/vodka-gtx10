@@ -3,8 +3,9 @@
 **A Windows x64 compatibility layer for GeForce GTX 10 series cards**
 Maintained by [nullpointerit](https://github.com/null-pointer-it) ·
 [Download v1.0.0](https://github.com/null-pointer-it/GRAPPA/releases/tag/v1.0.0) ·
-[Report a problem](https://github.com/null-pointer-it/GRAPPA/issues) ·
-[Support development](https://ko-fi.com/nullpointerit)
+[Report a problem](https://github.com/null-pointer-it/GRAPPA/issues)
+
+[![Support GRAPPA on Ko-fi](https://img.shields.io/badge/Support_GRAPPA_on_Ko--fi-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/nullpointerit)
 
 GRAPPA continues the VODKA GTX10 fork with a standalone launcher and a rendering
 path tuned for NVIDIA Pascal. The first release focuses on the cost of translating
